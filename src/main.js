@@ -2,6 +2,7 @@ import { LOCALES } from "./locales.js";
 import { sb, fetchSave, persistSave } from "./db.js";
 
 const GRANT_WORKER_URL = "PUT_YOUR_WORKER_URL_HERE";
+const OWNER_UID = "a4325e0b-7e3a-4bf3-944d-eeadb8c6b9b9";
 
 let lang = "ar";
 let session = null;
@@ -9,6 +10,7 @@ let profile = null;
 let notice = "";
 let heat = 0;
 let recoveryMode = false;
+let booting = false;
 let state = {
   cash: 1500000,
   media: 10,
@@ -27,20 +29,59 @@ function syncDirection() {
 }
 
 async function boot() {
-  const { data } = await sb.auth.getSession();
-  session = data.session;
-  if (session) {
-    const { data: prof } = await sb.from("profiles").select("*").eq("id", session.user.id).single();
-    profile = prof;
-    const saved = await fetchSave(session.user.id);
-    if (saved?.state_json && Object.keys(saved.state_json).length) {
-      state = { ...state, ...saved.state_json };
-      heat = saved.heat_score ?? 0;
+  if (booting) return;
+  booting = true;
+
+  try {
+    const { data, error } = await sb.auth.getSession();
+    if (error) {
+      notice = error.message;
+      session = null;
+      profile = null;
+      draw();
+      return;
     }
-  } else {
-    profile = null;
+
+    session = data.session;
+
+    if (session) {
+      const { data: prof, error: profError } = await sb
+        .from("profiles")
+        .select("*")
+        .eq("id", session.user.id)
+        .maybeSingle();
+
+      if (profError) {
+        console.warn("profile fetch warning:", profError.message);
+      }
+
+      profile = prof || null;
+
+      if (!profile && session.user.id === OWNER_UID) {
+        profile = { id: session.user.id, role: "owner" };
+      }
+
+      try {
+        const saved = await fetchSave(session.user.id);
+        if (saved?.state_json && Object.keys(saved.state_json).length) {
+          state = { ...state, ...saved.state_json };
+          heat = saved.heat_score ?? 0;
+        }
+      } catch (e) {
+        console.warn("fetchSave warning:", e);
+      }
+    } else {
+      profile = null;
+    }
+
+    if (window.location.hash && (window.location.hash.includes("access_token") || window.location.hash.includes("type=recovery"))) {
+      window.history.replaceState({}, document.title, window.location.pathname + window.location.search);
+    }
+
+    draw();
+  } finally {
+    booting = false;
   }
-  draw();
 }
 
 async function auth(email, password, signup) {
@@ -149,6 +190,7 @@ function draw() {
   syncDirection();
   const t = tr();
   const root = document.getElementById("root");
+  if (!root) return;
 
   if (recoveryMode) {
     root.innerHTML = `
@@ -263,6 +305,10 @@ sb.auth.onAuthStateChange(async (event, nextSession) => {
   if (event === "PASSWORD_RECOVERY") {
     recoveryMode = true;
     draw();
+    return;
+  }
+  if (event === "SIGNED_IN" && session) {
+    await boot();
     return;
   }
   if (!session) {
