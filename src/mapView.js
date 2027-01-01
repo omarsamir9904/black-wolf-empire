@@ -2,11 +2,23 @@ import { BUILDING_TYPES, getCountryById, getPlotIncome } from "./worldData.js";
 
 const WORLD_TOPO_URLS = [
   "https://cdn.jsdelivr.net/npm/world-atlas@2/countries-110m.json",
-  "https://unpkg.com/world-atlas@2/countries-110m.json"
+  "https://unpkg.com/world-atlas@2/countries-110m.json",
+  "https://fastly.jsdelivr.net/npm/world-atlas@2/countries-110m.json"
+];
+
+// مسارات احتياطية فورية حتى لا تبقى الخريطة فارغة إذا تعذر التحميل الخارجي
+const FALLBACK_CONTINENTS = [
+  "M95,112 L255,86 L342,126 L285,186 L232,248 L184,268 L135,204 Z", // أمريكا الشمالية
+  "M258,292 L352,306 L396,374 L334,478 L288,438 L266,348 Z", // أمريكا الجنوبية
+  "M468,112 L596,94 L624,158 L566,206 L474,196 Z", // أوروبا
+  "M464,226 L618,226 L682,276 L624,352 L596,452 L534,452 L472,326 Z", // أفريقيا
+  "M616,104 L894,92 L944,184 L892,296 L776,328 L674,264 L624,194 Z", // آسيا
+  "M802,374 L928,374 L948,448 L820,458 Z" // أستراليا
 ];
 
 let cachedGeoPaths = null;
 let geoLoadPromise = null;
+let mapSourceMode = "fallback"; // "fallback" | "loading" | "world-atlas"
 
 function esc(v) {
   return String(v ?? "")
@@ -56,9 +68,9 @@ function ringToPath(ring, decodedArcs) {
     }
   }
   if (!pts.length) return "";
-  return pts
-    .map(([x, y], i) => `${i === 0 ? "M" : "L"}${x.toFixed(1)},${y.toFixed(1)}`)
-    .join(" ") + " Z";
+  return (
+    pts.map(([x, y], i) => `${i === 0 ? "M" : "L"}${x.toFixed(1)},${y.toFixed(1)}`).join(" ") + " Z"
+  );
 }
 
 function geometryToPaths(geom, decodedArcs) {
@@ -79,15 +91,34 @@ function geometryToPaths(geom, decodedArcs) {
   return [];
 }
 
-async function ensureWorldGeoLoaded() {
-  if (cachedGeoPaths) return cachedGeoPaths;
-  if (geoLoadPromise) return geoLoadPromise;
+function updateMapBadgeDom() {
+  const badge = document.getElementById("mapAtlasStatusBadge");
+  if (!badge) return;
+  if (mapSourceMode === "world-atlas") {
+    badge.textContent = "Atlas HD";
+  } else if (mapSourceMode === "loading") {
+    badge.textContent = "Loading Atlas...";
+  } else {
+    badge.textContent = "Fallback Map";
+  }
+}
+
+async function ensureWorldGeoLoaded(forceRetry = false) {
+  if (cachedGeoPaths && !forceRetry) return cachedGeoPaths;
+  if (geoLoadPromise && !forceRetry) return geoLoadPromise;
+
+  mapSourceMode = "loading";
+  updateMapBadgeDom();
 
   geoLoadPromise = (async () => {
     for (const url of WORLD_TOPO_URLS) {
       try {
-        const res = await fetch(url, { mode: "cors" });
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 6000);
+        const res = await fetch(url, { mode: "cors", signal: controller.signal });
+        clearTimeout(timer);
         if (!res.ok) continue;
+
         const topo = await res.json();
         const countriesObj = topo?.objects?.countries;
         if (!countriesObj?.geometries) continue;
@@ -95,18 +126,24 @@ async function ensureWorldGeoLoaded() {
         const decodedArcs = decodeArcs(topo);
         const paths = [];
         for (const geom of countriesObj.geometries) {
-          if (String(geom.id) === "010") continue; // استبعاد القارة القطبية الجنوبية
+          if (String(geom.id) === "010") continue;
           const ds = geometryToPaths(geom, decodedArcs);
           for (const d of ds) paths.push(d);
         }
+
         if (paths.length > 20) {
           cachedGeoPaths = paths;
+          mapSourceMode = "world-atlas";
+          updateMapBadgeDom();
           return paths;
         }
       } catch {
         // جرّب المصدر التالي
       }
     }
+
+    mapSourceMode = "fallback";
+    updateMapBadgeDom();
     return null;
   })();
 
@@ -114,7 +151,10 @@ async function ensureWorldGeoLoaded() {
 }
 
 function scheduleMapHydration() {
-  if (cachedGeoPaths) return;
+  if (cachedGeoPaths) {
+    mapSourceMode = "world-atlas";
+    return;
+  }
   ensureWorldGeoLoaded().then((paths) => {
     if (!paths) return;
     const layer = document.getElementById("realWorldCountriesLayer");
@@ -213,15 +253,20 @@ export function renderWorldMapSection({
 
   scheduleMapHydration();
 
-  const initialPathsMarkup = cachedGeoPaths
-    ? cachedGeoPaths.map((d) => `<path d="${d}" />`).join("")
-    : "";
+  const pathsToRender = cachedGeoPaths || FALLBACK_CONTINENTS;
+  const initialPathsMarkup = pathsToRender.map((d) => `<path d="${d}" />`).join("");
+  const badgeLabel =
+    mapSourceMode === "world-atlas"
+      ? "Atlas HD"
+      : mapSourceMode === "loading"
+        ? "Loading Atlas..."
+        : "Fallback Map";
 
   return `
     <div class="box">
       <div class="bar">
         <div>
-          <h2>${esc(t.worldMap)}</h2>
+          <h2>${esc(t.worldMap)} <span id="mapAtlasStatusBadge" class="badge-owner">${badgeLabel}</span></h2>
           <div style="font-size:12px;color:var(--text-muted)">${esc(t.crossBorderNote)} (${countries.length} ${isAr ? "دولة/إقليم" : "territories"})</div>
         </div>
         <div class="row">
@@ -253,7 +298,7 @@ export function renderWorldMapSection({
           <rect width="1000" height="500" fill="url(#oceanGrad)" />
           <rect width="1000" height="500" fill="url(#gridPattern)" />
 
-          <g id="realWorldCountriesLayer" fill="#131b28" stroke="rgba(212,175,55,0.45)" stroke-width="0.75" stroke-linejoin="round">
+          <g id="realWorldCountriesLayer" fill="#131b28" stroke="rgba(212,175,55,0.45)" stroke-width="0.9" stroke-linejoin="round">
             ${initialPathsMarkup}
           </g>
 
