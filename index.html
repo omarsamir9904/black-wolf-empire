@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Black Wolf Empire</title>
+    <style>
+      * { box-sizing: border-box; }
+      body { margin: 0; font-family: system-ui, sans-serif; background: #0b1020; color: #f1f5f9; padding: 16px; }
+      .wrap { max-width: 980px; margin: 0 auto; }
+      .bar { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 14px; }
+      .box { background: #141c33; border: 1px solid #26335c; border-radius: 14px; padding: 16px; margin-bottom: 14px; }
+      .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px; }
+      .stat { background: #0d1426; border-radius: 10px; padding: 12px; }
+      button, input { padding: 10px 12px; border-radius: 10px; border: 1px solid #334155; font-size: 14px; }
+      input { background: #0b1020; color: #f8fafc; width: 100%; margin-bottom: 8px; }
+      button { background: #d97706; color: #0b1020; font-weight: 700; cursor: pointer; }
+      button.alt { background: #1e293b; color: #f8fafc; }
+      .row { display: flex; gap: 8px; flex-wrap: wrap; }
+      .msg { color: #fbbf24; min-height: 22px; margin-top: 8px; }
+    </style>
+  </head>
+  <body>
+    <div id="root" class="wrap"></div>
+    <script type="module" src="./src/main.js"></script>
+  </body>
+</html>
