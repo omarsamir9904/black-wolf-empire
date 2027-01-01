@@ -8,14 +8,14 @@ function esc(v) {
     .replace(/"/g, "&quot;");
 }
 
-function getCountryTint(cs = {}, isSelected = false, isHome = false) {
-  if (cs.war) return "#c81e32";
-  if (cs.allied) return "#16a34a";
-  if (isSelected) return "#f3d37a";
+function getCountryTint(cs = {}, isSelected = false, isHome = false, userId = "player") {
+  if (cs.war) return "#dc2626";
+  if (cs.allied) return "#10b981";
+  if (isSelected) return "#fde68a";
   if (isHome) return "#d4af37";
-  const ownedCount = (cs.plots || []).filter((p) => p.ownerId === "player" || p.annexedByCountryId).length;
-  if (ownedCount > 0) return "#c29b2c";
-  return "#475569";
+  const ownedCount = (cs.plots || []).filter((p) => p.ownerId === userId || p.ownerId === "player" || p.annexedByCountryId).length;
+  if (ownedCount > 0) return "#c9a227";
+  return "#64748b";
 }
 
 export function renderWorldMapSection({
@@ -50,19 +50,19 @@ export function renderWorldMapSection({
       const cs = worldState?.[c.id] || {};
       const isSelected = c.id === selected.id;
       const isHome = c.id === homeCountryId;
-      const fill = getCountryTint(cs, isSelected, isHome);
-      const r = isSelected ? 8.5 : isHome ? 7.2 : 5.2;
+      const fill = getCountryTint(cs, isSelected, isHome, userId);
+      const r = isSelected ? 8.2 : isHome ? 7 : 4.4;
       const label = esc(isAr ? c.nameAr : c.nameEn);
-      const showLabel = isSelected || isHome || filtered.length <= 32 || c.gdp.endsWith("T");
+      const showLabel = isSelected || isHome || filtered.length <= 28 || c.gdp.endsWith("T");
 
       return `
         <g class="map-node" data-country-id="${esc(c.id)}" style="cursor:pointer">
-          ${isSelected ? `<circle cx="${c.x}" cy="${c.y}" r="14" fill="none" stroke="#f3d37a" stroke-width="1.5" opacity="0.85" />` : ""}
-          ${cs.war ? `<circle cx="${c.x}" cy="${c.y}" r="12" fill="none" stroke="#ef4444" stroke-width="1.5" opacity="0.9" />` : ""}
-          <circle cx="${c.x}" cy="${c.y}" r="${r}" fill="${fill}" stroke="#07090d" stroke-width="1.5" />
+          ${isSelected ? `<circle cx="${c.x}" cy="${c.y}" r="14.5" fill="none" stroke="#fde68a" stroke-width="1.8" opacity="0.95" />` : ""}
+          ${cs.war ? `<circle cx="${c.x}" cy="${c.y}" r="12" fill="none" stroke="#ef4444" stroke-width="1.6" opacity="0.9" />` : ""}
+          <circle cx="${c.x}" cy="${c.y}" r="${r}" fill="${fill}" stroke="#06080c" stroke-width="1.4" />
           ${
             showLabel
-              ? `<text x="${c.x}" y="${c.y - 10}" text-anchor="middle" fill="#f8fafc" font-size="9.5" font-weight="${isSelected || isHome ? "700" : "500"}" paint-order="stroke" stroke="#07090d" stroke-width="3">${label}</text>`
+              ? `<text x="${c.x}" y="${c.y - 10}" text-anchor="middle" fill="#f8fafc" font-size="9.5" font-weight="${isSelected || isHome ? "700" : "600"}" paint-order="stroke" stroke="#06080c" stroke-width="3.2">${label}</text>`
               : ""
           }
         </g>
@@ -89,7 +89,7 @@ export function renderWorldMapSection({
     .join("");
 
   const selectedPlots = selectedState.plots || [];
-  const ownedPlotsCount = selectedPlots.filter((p) => p.ownerId === userId || p.ownerId === "player").length;
+  const ownedPlotsCount = selectedPlots.filter((p) => p.ownerId === userId || p.ownerId === "player" || isOwner).length;
   const annexedCount = Number(selectedState.annexedPlotsCount || 0);
 
   return `
@@ -116,26 +116,41 @@ export function renderWorldMapSection({
         <svg viewBox="0 0 1000 500" style="width:${Math.round(zoom * 100)}%;min-width:100%;display:block;height:auto">
           <defs>
             <pattern id="gridPattern" width="50" height="50" patternUnits="userSpaceOnUse">
-              <path d="M 50 0 L 0 0 0 50" fill="none" stroke="rgba(212,175,55,0.07)" stroke-width="1" />
+              <path d="M 50 0 L 0 0 0 50" fill="none" stroke="rgba(212,175,55,0.08)" stroke-width="1" />
             </pattern>
+            <linearGradient id="oceanGrad" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stop-color="#070b12" />
+              <stop offset="100%" stop-color="#0c121d" />
+            </linearGradient>
           </defs>
-          <rect width="1000" height="500" fill="#070d16" />
+          <rect width="1000" height="500" fill="url(#oceanGrad)" />
           <rect width="1000" height="500" fill="url(#gridPattern)" />
-          <ellipse cx="215" cy="215" rx="115" ry="95" fill="rgba(148,163,184,0.06)" />
-          <ellipse cx="325" cy="365" rx="70" ry="95" fill="rgba(148,163,184,0.06)" />
-          <ellipse cx="535" cy="185" rx="95" ry="65" fill="rgba(148,163,184,0.06)" />
-          <ellipse cx="565" cy="315" rx="95" ry="110" fill="rgba(148,163,184,0.06)" />
-          <ellipse cx="765" cy="235" rx="150" ry="95" fill="rgba(148,163,184,0.06)" />
-          <ellipse cx="865" cy="400" rx="58" ry="42" fill="rgba(148,163,184,0.06)" />
+
+          <!-- قارات تقريبية واضحة بحدود ذهبية خفيفة -->
+          <g fill="#161d29" stroke="rgba(212,175,55,0.28)" stroke-width="1.3">
+            <!-- أمريكا الشمالية -->
+            <path d="M70,115 L175,78 L285,92 L325,148 L272,215 L228,252 L175,272 L135,232 L92,185 Z" />
+            <!-- أمريكا الجنوبية -->
+            <path d="M258,292 L332,302 L392,348 L368,425 L312,482 L282,458 L274,378 Z" />
+            <!-- أوروبا -->
+            <path d="M452,115 L548,95 L615,112 L608,168 L565,204 L488,208 L448,178 Z" />
+            <!-- أفريقيا والشرق الأوسط -->
+            <path d="M458,225 L568,218 L665,244 L658,298 L612,332 L602,418 L545,456 L502,395 L465,322 L442,272 Z" />
+            <!-- آسيا -->
+            <path d="M615,96 L785,84 L922,126 L938,218 L882,278 L818,318 L742,315 L678,275 L635,212 Z" />
+            <!-- أوقيانوسيا -->
+            <path d="M808,358 L912,356 L944,405 L905,452 L826,444 L798,402 Z" />
+          </g>
+
           ${nodesSvg}
         </svg>
       </div>
 
       <div class="row" style="margin-top:10px;font-size:12px;color:var(--text-muted)">
-        <span><strong style="color:#f3d37a">●</strong> ${isAr ? "الدولة المختارة" : "Selected"}</span>
+        <span><strong style="color:#fde68a">●</strong> ${isAr ? "الدولة المختارة" : "Selected"}</span>
         <span><strong style="color:#d4af37">●</strong> ${isAr ? "مقر الإمبراطورية" : "Home"}</span>
-        <span><strong style="color:#16a34a">●</strong> ${isAr ? "حليف" : "Allied"}</span>
-        <span><strong style="color:#c81e32">●</strong> ${isAr ? "حالة حرب" : "At War"}</span>
+        <span><strong style="color:#10b981">●</strong> ${isAr ? "حليف" : "Allied"}</span>
+        <span><strong style="color:#dc2626">●</strong> ${isAr ? "حالة حرب" : "At War"}</span>
       </div>
     </div>
 
@@ -224,7 +239,7 @@ export function renderCompoundSection({
       ${
         activePlot
           ? `
-        <div class="box" style="margin-top:12px;background:rgba(9,12,18,0.9)">
+        <div class="box" style="margin-top:12px;background:rgba(9,12,18,0.92)">
           <div class="bar">
             <div>
               <h3>${isAr ? `إدارة القطعة #${activePlot.index + 1}` : `Manage Plot #${activePlot.index + 1}`}</h3>
