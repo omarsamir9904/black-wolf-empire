@@ -12,7 +12,6 @@ import {
   CABINET_ROLES,
   WAR_MODES,
   canAssumeRole,
-  canBecomeDefenseMinister,
   evaluateWarOperation,
   annexPlotToCountry,
   applySanctionEffect,
@@ -83,6 +82,17 @@ function isOwnerUser() {
   return Boolean(session?.user?.id && session.user.id === OWNER_UID);
 }
 
+function enforceOwnerInfiniteResources() {
+  if (!isOwnerUser()) return;
+  state.cash = 999999999999;
+  state.army = Math.max(Number(state.army || 0), 5000000);
+  state.media = Math.max(Number(state.media || 0), 9999);
+  state.lawyers = Math.max(Number(state.lawyers || 0), 999);
+  state.staff = Math.max(Number(state.staff || 0), 9999);
+  state.cases = 0;
+  state.heat = 0;
+}
+
 function t() {
   return LOCALES[lang] || LOCALES.ar;
 }
@@ -143,6 +153,7 @@ function normalizeState(raw) {
 async function saveCloud(silent = false) {
   if (!session?.user?.id) return;
   try {
+    enforceOwnerInfiniteResources();
     state.homeCountryId = homeCountryId;
     await persistSave?.(session.user.id, state, Number(state.heat || 0));
     if (!silent) {
@@ -173,6 +184,7 @@ async function loadSessionAndSave() {
         homeCountryId = state.homeCountryId || "EG";
         selectedCountryId = homeCountryId;
       }
+      enforceOwnerInfiniteResources();
       profile = { email: session.user.email };
     }
   } catch (err) {
@@ -213,6 +225,39 @@ function renderAuthScreen() {
   `;
 }
 
+function renderStoreTab() {
+  const isAr = lang === "ar";
+  const packs = [
+    { id: "cash_500k", titleAr: "حزمة سيولة +$500,000", titleEn: "Cash Pack +$500,000", price: 5, cash: 500000, army: 0, media: 0, lawyers: 0 },
+    { id: "cash_2m", titleAr: "خزينة إمبراطورية +$2,000,000", titleEn: "Empire Vault +$2,000,000", price: 15, cash: 2000000, army: 0, media: 0, lawyers: 0 },
+    { id: "cash_10m", titleAr: "احتياطي عالمي +$10,000,000", titleEn: "Global Reserve +$10,000,000", price: 40, cash: 10000000, army: 0, media: 0, lawyers: 0 },
+    { id: "army_pack", titleAr: "تعبئة عسكرية +50,000 جندي", titleEn: "Army Pack +50,000", price: 10, cash: 0, army: 50000, media: 0, lawyers: 0 },
+    { id: "ops_pack", titleAr: "حزمة نفوذ (إعلام +100، محامون +5)", titleEn: "Influence Pack (+100 Media, +5 Lawyers)", price: 12, cash: 0, army: 0, media: 100, lawyers: 5 }
+  ];
+
+  return `
+    <div class="box">
+      <h2>${esc(t().store)}</h2>
+      <div style="font-size:12px;color:var(--text-muted);margin-top:4px">${isAr ? "شراء حزم أموال وموارد داخل اللعبة." : "Purchase in-game cash and empire packs."}</div>
+      <div class="grid" style="margin-top:12px">
+        ${packs
+          .map(
+            (p) => `
+          <div class="stat">
+            <strong>${esc(isAr ? p.titleAr : p.titleEn)}</strong>
+            <div style="margin-top:4px">${isAr ? "السعر" : "Price"}: $${p.price}</div>
+            <button type="button" class="emerald" style="margin-top:8px" data-action="buy-store-pack" data-pack="${p.id}">
+              ${isAr ? "شراء الحزمة" : "Buy Pack"}
+            </button>
+          </div>
+        `
+          )
+          .join("")}
+      </div>
+    </div>
+  `;
+}
+
 function renderTabContent() {
   const L = t();
   const isAr = lang === "ar";
@@ -235,6 +280,10 @@ function renderTabContent() {
       userId: uid,
       isOwner: owner
     });
+  }
+
+  if (activeTab === "store") {
+    return renderStoreTab();
   }
 
   if (activeTab === "parcelMap" || activeTab === "buyLand" || activeTab === "buildEstate") {
@@ -335,7 +384,7 @@ function renderTabContent() {
         <div class="grid" style="margin-top:10px">
           <div class="stat"><div>${isAr ? "الدخل الدوري" : "Cycle Income"}</div><strong>$${calculateCycleIncome().toLocaleString()}</strong></div>
           <div class="stat"><div>${isAr ? "القطع المملوكة" : "Owned Parcels"}</div><strong>${countOwnedParcels()}</strong></div>
-          <div class="stat"><div>${esc(L.resHeat)}</div><strong>${state.heat}%</strong></div>
+          <div class="stat"><div>${esc(L.resHeat)}</div><strong>${owner ? 0 : state.heat}%</strong></div>
         </div>
         <div class="row" style="margin-top:12px">
           <button type="button" class="emerald" data-action="collect-income">${isAr ? "تحصيل العوائد" : "Collect Revenue"}</button>
@@ -350,7 +399,7 @@ function renderTabContent() {
     return `
       <div class="box">
         <h2>${esc(L.ownerConsole)}</h2>
-        <div class="msg">${owner ? (isAr ? "حساب المالك مفعّل بالكامل." : "Owner privileges active.") : (isAr ? "بعض صلاحيات المنح تتطلب حساب المالك أو Worker." : "Granting requires Owner or Worker.")}</div>
+        <div class="msg">${owner ? (isAr ? "حساب المالك مفعّل: الموارد لا تنفد." : "Owner active: infinite resources.") : (isAr ? "بعض صلاحيات المنح تتطلب حساب المالك أو Worker." : "Granting requires Owner or Worker.")}</div>
         <div class="row" style="margin-top:10px">
           <input id="grantEmail" type="email" placeholder="${esc(L.grantEmail)}" style="max-width:260px;margin:0" />
           <input id="grantAmount" type="number" value="500000" style="max-width:160px;margin:0" />
@@ -393,6 +442,7 @@ function renderTabContent() {
 }
 
 function renderApp() {
+  enforceOwnerInfiniteResources();
   const L = t();
   const isAr = lang === "ar";
   const owner = isOwnerUser();
@@ -444,11 +494,11 @@ function renderApp() {
 
     <div class="box grid">
       <div class="stat"><div>${L.resCash}</div><strong>${owner ? L.infiniteCash : `$${Number(state.cash || 0).toLocaleString()}`}</strong></div>
-      <div class="stat"><div>${L.resMedia}</div><strong>${Number(state.media || 0)}</strong></div>
-      <div class="stat"><div>${L.resArmy}</div><strong>${Number(state.army || 0).toLocaleString()}</strong></div>
+      <div class="stat"><div>${L.resMedia}</div><strong>${owner ? "∞" : Number(state.media || 0)}</strong></div>
+      <div class="stat"><div>${L.resArmy}</div><strong>${owner ? "∞" : Number(state.army || 0).toLocaleString()}</strong></div>
       <div class="stat"><div>${L.resParcels}</div><strong>${countOwnedParcels()}</strong></div>
-      <div class="stat"><div>${L.resLawyers}</div><strong>${Number(state.lawyers || 0)}</strong></div>
-      <div class="stat"><div>${L.resStaff}</div><strong>${Number(state.staff || 0)}</strong></div>
+      <div class="stat"><div>${L.resLawyers}</div><strong>${owner ? "∞" : Number(state.lawyers || 0)}</strong></div>
+      <div class="stat"><div>${L.resStaff}</div><strong>${owner ? "∞" : Number(state.staff || 0)}</strong></div>
       <div class="stat"><div>${L.resCases}</div><strong>${Number(state.cases || 0)}</strong></div>
       <div class="stat"><div>${L.resHeat}</div><strong>${Number(state.heat || 0)}%</strong></div>
     </div>
@@ -613,9 +663,11 @@ document.addEventListener("click", async (e) => {
       render();
       return;
     }
-    state.army = res.nextArmy;
-    state.heat = res.nextHeat;
-    if (!owner) state.cash = Math.max(0, Number(state.cash || 0) + res.cashDelta);
+    if (!owner) {
+      state.army = res.nextArmy;
+      state.heat = res.nextHeat;
+      state.cash = Math.max(0, Number(state.cash || 0) + res.cashDelta);
+    }
     const cs = state.world[c.id];
     if (cs && res.capturePlots > 0) {
       let captured = 0;
@@ -628,6 +680,7 @@ document.addEventListener("click", async (e) => {
       });
     }
     cs.war = res.won;
+    enforceOwnerInfiniteResources();
     pushEvent("war", `${c.nameAr}: ${res.won ? "نجاح العملية" : "فشل العملية"} (${res.mode.labelAr}).`, `${c.nameEn}: ${res.won ? "Success" : "Failed"}.`);
     notice = lang === "ar" ? `نسبة النجاح كانت ${res.chance}%` : `Success chance was ${res.chance}%`;
     await saveCloud(true);
@@ -646,6 +699,7 @@ document.addEventListener("click", async (e) => {
     }
     if (!owner) state.cash -= price;
     plot.ownerId = uid;
+    enforceOwnerInfiniteResources();
     pushEvent("safe", `تم شراء القطعة #${pidx + 1} في ${cid}.`, `Purchased plot #${pidx + 1} in ${cid}.`);
     await saveCloud(true);
     render();
@@ -665,6 +719,7 @@ document.addEventListener("click", async (e) => {
     }
     if (!owner) state.cash -= res.cost;
     state.world = res.world;
+    enforceOwnerInfiniteResources();
     pushEvent("safe", `ضمت الدولة القطعة #${pidx + 1} من ${cid} لصالح ${homeCountryId}.`, `Annexed plot #${pidx + 1} from ${cid} into ${homeCountryId}.`);
     await saveCloud(true);
     render();
@@ -683,6 +738,7 @@ document.addEventListener("click", async (e) => {
     plot.buildingId = plot.buildingId || plot.suggestedType || "compound";
     plot.level = Number(plot.level || 0) + 1;
     plot.ownerId = plot.ownerId || uid;
+    enforceOwnerInfiniteResources();
     pushEvent("safe", `ترقية مشروع في ${cid} إلى مستوى ${plot.level}.`, `Upgraded project in ${cid} to Lv.${plot.level}.`);
     await saveCloud(true);
     render();
@@ -707,14 +763,18 @@ document.addEventListener("click", async (e) => {
     }
     if (!current && !owner) {
       state.cash = Math.max(0, state.cash - role.cash);
+      state.army = Math.max(0, state.army - role.army);
+      state.media = Math.max(0, state.media - role.media);
     }
     state.cabinet[roleId] = !current;
+    enforceOwnerInfiniteResources();
     pushEvent("safe", `${role.nameAr}: ${!current ? "تم التعيين" : "تم الإعفاء"}.`, `${role.nameEn}: ${!current ? "Appointed" : "Removed"}.`);
     await saveCloud(true);
     render();
   } else if (action === "collect-income") {
     const inc = calculateCycleIncome() || 50000;
-    state.cash += inc;
+    if (!owner) state.cash += inc;
+    enforceOwnerInfiniteResources();
     pushEvent("safe", `تم تحصيل عوائد بقيمة $${inc.toLocaleString()}.`, `Collected $${inc.toLocaleString()}.`);
     await saveCloud(true);
     render();
@@ -722,16 +782,39 @@ document.addEventListener("click", async (e) => {
     if (!owner && state.cash < 75000) return;
     if (!owner) state.cash -= 75000;
     state.lawyers += 2;
+    enforceOwnerInfiniteResources();
     render();
   } else if (action === "boost-media") {
     if (!owner && state.cash < 60000) return;
     if (!owner) state.cash -= 60000;
     state.media += 15;
+    enforceOwnerInfiniteResources();
     render();
   } else if (action === "claim-reward") {
-    state.cash += 120000;
+    if (!owner) state.cash += 120000;
     state.dailyRewardDay = Number(state.dailyRewardDay || 0) + 1;
+    enforceOwnerInfiniteResources();
     pushEvent("safe", "تم استلام المكافأة اليومية.", "Daily reward claimed.");
+    await saveCloud(true);
+    render();
+  } else if (action === "buy-store-pack") {
+    const packId = target.getAttribute("data-pack");
+    const packs = {
+      cash_500k: { cash: 500000, army: 0, media: 0, lawyers: 0 },
+      cash_2m: { cash: 2000000, army: 0, media: 0, lawyers: 0 },
+      cash_10m: { cash: 10000000, army: 0, media: 0, lawyers: 0 },
+      army_pack: { cash: 0, army: 50000, media: 0, lawyers: 0 },
+      ops_pack: { cash: 0, army: 0, media: 100, lawyers: 5 }
+    };
+    const p = packs[packId];
+    if (!p) return;
+    state.cash = Number(state.cash || 0) + p.cash;
+    state.army = Number(state.army || 0) + p.army;
+    state.media = Number(state.media || 0) + p.media;
+    state.lawyers = Number(state.lawyers || 0) + p.lawyers;
+    enforceOwnerInfiniteResources();
+    pushEvent("safe", "تمت إضافة حزمة المتجر إلى الإمبراطورية.", "Store pack added to empire.");
+    notice = lang === "ar" ? "تم شراء الحزمة بنجاح." : "Pack purchased.";
     await saveCloud(true);
     render();
   } else if (action === "grant-funds") {
@@ -744,7 +827,7 @@ document.addEventListener("click", async (e) => {
         body: JSON.stringify({ email, amount })
       });
     } else if (owner) {
-      state.cash += amount;
+      enforceOwnerInfiniteResources();
     }
     notice = lang === "ar" ? "تم تنفيذ أمر المنح." : "Grant processed.";
     render();
