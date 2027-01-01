@@ -144,7 +144,7 @@ async function saveCloud(silent = false) {
   if (!session?.user?.id) return;
   try {
     state.homeCountryId = homeCountryId;
-    await persistSave?.(session.user.id, state);
+    await persistSave?.(session.user.id, state, Number(state.heat || 0));
     if (!silent) {
       notice = lang === "ar" ? "تم الحفظ السحابي بنجاح." : "Saved to cloud.";
       render();
@@ -167,10 +167,13 @@ async function loadSessionAndSave() {
       const saved = await fetchSave?.(session.user.id);
       if (saved?.state_json) {
         state = normalizeState(saved.state_json);
+        if (typeof saved.heat_score === "number") {
+          state.heat = saved.heat_score;
+        }
         homeCountryId = state.homeCountryId || "EG";
         selectedCountryId = homeCountryId;
       }
-      profile = saved?.profile || { email: session.user.email };
+      profile = { email: session.user.email };
     }
   } catch (err) {
     notice = err?.message || "";
