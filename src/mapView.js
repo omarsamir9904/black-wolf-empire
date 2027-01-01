@@ -1,11 +1,126 @@
 import { BUILDING_TYPES, getCountryById, getPlotIncome } from "./worldData.js";
 
+const WORLD_TOPO_URLS = [
+  "https://cdn.jsdelivr.net/npm/world-atlas@2/countries-110m.json",
+  "https://unpkg.com/world-atlas@2/countries-110m.json"
+];
+
+let cachedGeoPaths = null;
+let geoLoadPromise = null;
+
 function esc(v) {
   return String(v ?? "")
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;");
+}
+
+function projectLonLat(lon, lat) {
+  const clampedLat = Math.max(-72, Math.min(84, lat));
+  const x = ((lon + 180) / 360) * 1000;
+  const latRad = (clampedLat * Math.PI) / 180;
+  const merc = Math.log(Math.tan(Math.PI / 4 + latRad / 2));
+  const maxMerc = Math.log(Math.tan(Math.PI / 4 + (84 * Math.PI) / 360));
+  const minMerc = Math.log(Math.tan(Math.PI / 4 + (-72 * Math.PI) / 360));
+  const y = 475 - ((merc - minMerc) / (maxMerc - minMerc)) * 450;
+  return [x, y];
+}
+
+function decodeArcs(topology) {
+  const { scale = [1, 1], translate = [0, 0], arcs = [] } = topology.transform || {};
+  return arcs.map((arc) => {
+    let x = 0;
+    let y = 0;
+    return arc.map(([dx, dy]) => {
+      x += dx;
+      y += dy;
+      const lon = x * scale[0] + translate[0];
+      const lat = y * scale[1] + translate[1];
+      return projectLonLat(lon, lat);
+    });
+  });
+}
+
+function ringToPath(ring, decodedArcs) {
+  const pts = [];
+  for (const arcIdx of ring) {
+    const reverse = arcIdx < 0;
+    const idx = reverse ? ~arcIdx : arcIdx;
+    const coords = decodedArcs[idx] || [];
+    const ordered = reverse ? [...coords].reverse() : coords;
+    for (let i = 0; i < ordered.length; i += 1) {
+      const pt = ordered[i];
+      if (pts.length && pts[pts.length - 1][0] === pt[0] && pts[pts.length - 1][1] === pt[1]) continue;
+      pts.push(pt);
+    }
+  }
+  if (!pts.length) return "";
+  return pts
+    .map(([x, y], i) => `${i === 0 ? "M" : "L"}${x.toFixed(1)},${y.toFixed(1)}`)
+    .join(" ") + " Z";
+}
+
+function geometryToPaths(geom, decodedArcs) {
+  if (!geom) return [];
+  if (geom.type === "Polygon") {
+    return (geom.arcs || []).map((ring) => ringToPath(ring, decodedArcs)).filter(Boolean);
+  }
+  if (geom.type === "MultiPolygon") {
+    const out = [];
+    for (const poly of geom.arcs || []) {
+      for (const ring of poly || []) {
+        const d = ringToPath(ring, decodedArcs);
+        if (d) out.push(d);
+      }
+    }
+    return out;
+  }
+  return [];
+}
+
+async function ensureWorldGeoLoaded() {
+  if (cachedGeoPaths) return cachedGeoPaths;
+  if (geoLoadPromise) return geoLoadPromise;
+
+  geoLoadPromise = (async () => {
+    for (const url of WORLD_TOPO_URLS) {
+      try {
+        const res = await fetch(url, { mode: "cors" });
+        if (!res.ok) continue;
+        const topo = await res.json();
+        const countriesObj = topo?.objects?.countries;
+        if (!countriesObj?.geometries) continue;
+
+        const decodedArcs = decodeArcs(topo);
+        const paths = [];
+        for (const geom of countriesObj.geometries) {
+          if (String(geom.id) === "010") continue; // استبعاد القارة القطبية الجنوبية
+          const ds = geometryToPaths(geom, decodedArcs);
+          for (const d of ds) paths.push(d);
+        }
+        if (paths.length > 20) {
+          cachedGeoPaths = paths;
+          return paths;
+        }
+      } catch {
+        // جرّب المصدر التالي
+      }
+    }
+    return null;
+  })();
+
+  return geoLoadPromise;
+}
+
+function scheduleMapHydration() {
+  if (cachedGeoPaths) return;
+  ensureWorldGeoLoaded().then((paths) => {
+    if (!paths) return;
+    const layer = document.getElementById("realWorldCountriesLayer");
+    if (!layer) return;
+    layer.innerHTML = paths.map((d) => `<path d="${d}" />`).join("");
+  });
 }
 
 function getCountryTint(cs = {}, isSelected = false, isHome = false, userId = "player") {
@@ -17,7 +132,7 @@ function getCountryTint(cs = {}, isSelected = false, isHome = false, userId = "p
     (p) => p.ownerId === userId || p.ownerId === "player" || p.annexedByCountryId
   ).length;
   if (ownedCount > 0) return "#c9a227";
-  return "#94a3b8";
+  return "#cbd5e1";
 }
 
 export function renderWorldMapSection({
@@ -53,18 +168,18 @@ export function renderWorldMapSection({
       const isSelected = c.id === selected.id;
       const isHome = c.id === homeCountryId;
       const fill = getCountryTint(cs, isSelected, isHome, userId);
-      const r = isSelected ? 8.2 : isHome ? 7 : 4.2;
+      const r = isSelected ? 7.8 : isHome ? 6.6 : 3.9;
       const label = esc(isAr ? c.nameAr : c.nameEn);
       const showLabel = isSelected || isHome || filtered.length <= 28 || c.gdp.endsWith("T");
 
       return `
         <g class="map-node" data-country-id="${esc(c.id)}" style="cursor:pointer">
-          ${isSelected ? `<circle cx="${c.x}" cy="${c.y}" r="15" fill="none" stroke="#fde68a" stroke-width="1.8" opacity="0.95" />` : ""}
-          ${cs.war ? `<circle cx="${c.x}" cy="${c.y}" r="12.5" fill="none" stroke="#ef4444" stroke-width="1.6" opacity="0.9" />` : ""}
-          <circle cx="${c.x}" cy="${c.y}" r="${r}" fill="${fill}" stroke="#05070b" stroke-width="1.3" />
+          ${isSelected ? `<circle cx="${c.x}" cy="${c.y}" r="14" fill="none" stroke="#fde68a" stroke-width="1.8" opacity="0.95" />` : ""}
+          ${cs.war ? `<circle cx="${c.x}" cy="${c.y}" r="11.5" fill="none" stroke="#ef4444" stroke-width="1.6" opacity="0.9" />` : ""}
+          <circle cx="${c.x}" cy="${c.y}" r="${r}" fill="${fill}" stroke="#05070b" stroke-width="1.2" />
           ${
             showLabel
-              ? `<text x="${c.x}" y="${c.y - 10}" text-anchor="middle" fill="#f8fafc" font-size="9.5" font-weight="${isSelected || isHome ? "700" : "600"}" paint-order="stroke" stroke="#05070b" stroke-width="3.4">${label}</text>`
+              ? `<text x="${c.x}" y="${c.y - 9.5}" text-anchor="middle" fill="#f8fafc" font-size="9" font-weight="${isSelected || isHome ? "700" : "600"}" paint-order="stroke" stroke="#05070b" stroke-width="3.2">${label}</text>`
               : ""
           }
         </g>
@@ -96,6 +211,12 @@ export function renderWorldMapSection({
   ).length;
   const annexedCount = Number(selectedState.annexedPlotsCount || 0);
 
+  scheduleMapHydration();
+
+  const initialPathsMarkup = cachedGeoPaths
+    ? cachedGeoPaths.map((d) => `<path d="${d}" />`).join("")
+    : "";
+
   return `
     <div class="box">
       <div class="bar">
@@ -124,60 +245,16 @@ export function renderWorldMapSection({
             </pattern>
             <linearGradient id="oceanGrad" x1="0" y1="0" x2="0" y2="1">
               <stop offset="0%" stop-color="#04060a" />
-              <stop offset="55%" stop-color="#070b12" />
-              <stop offset="100%" stop-color="#05070c" />
+              <stop offset="55%" stop-color="#070c14" />
+              <stop offset="100%" stop-color="#04060a" />
             </linearGradient>
-            <filter id="landGlow" x="-10%" y="-10%" width="120%" height="120%">
-              <feDropShadow dx="0" dy="0" stdDeviation="2.2" flood-color="#d4af37" flood-opacity="0.16" />
-            </filter>
           </defs>
 
           <rect width="1000" height="500" fill="url(#oceanGrad)" />
           <rect width="1000" height="500" fill="url(#gridPattern)" />
 
-          <!-- خطوط عرض واستواء خفيفة -->
-          <g stroke="rgba(212,175,55,0.12)" stroke-width="0.9" stroke-dasharray="4 6">
-            <line x1="0" y1="125" x2="1000" y2="125" />
-            <line x1="0" y1="250" x2="1000" y2="250" />
-            <line x1="0" y1="375" x2="1000" y2="375" />
-          </g>
-
-          <!-- خريطة قارات بسواحل ومنحنيات أقرب للواقع -->
-          <g fill="#101722" stroke="rgba(212,175,55,0.42)" stroke-width="1.35" stroke-linejoin="round" filter="url(#landGlow)">
-            <!-- جرينلاند -->
-            <path d="M325,46 C362,34 415,36 446,56 C434,82 406,96 368,96 C340,94 322,74 325,46 Z" />
-
-            <!-- أمريكا الشمالية -->
-            <path d="M58,118 C92,90 148,74 218,78 C272,82 325,104 352,130 C338,154 306,166 286,184 C272,205 256,226 232,242 C214,255 212,268 196,276 C176,278 166,262 152,248 C134,230 118,214 102,192 C82,168 54,148 58,118 Z" />
-
-            <!-- أمريكا الوسطى والكاريبي -->
-            <path d="M196,272 C216,276 236,288 256,298 L248,312 C228,302 208,292 188,282 Z" />
-
-            <!-- أمريكا الجنوبية -->
-            <path d="M258,304 C292,300 332,308 364,328 C392,346 408,372 394,398 C378,426 352,456 322,484 C304,492 294,484 290,464 C284,432 276,396 264,364 C252,340 246,320 258,304 Z" />
-
-            <!-- أيسلندا وبريطانيا -->
-            <path d="M424,104 C438,98 452,102 454,112 C442,118 428,116 424,104 Z" />
-            <path d="M458,136 C468,128 478,138 476,154 C484,160 482,172 468,172 C456,166 454,150 458,136 Z" />
-
-            <!-- أوروبا -->
-            <path d="M482,148 C508,124 548,96 592,90 C624,94 636,118 622,144 C638,162 642,184 624,204 C598,214 568,216 538,212 C510,214 486,204 476,188 C472,172 474,158 482,148 Z" />
-
-            <!-- أفريقيا والشرق الأوسط -->
-            <path d="M466,232 C498,220 542,218 584,228 C614,234 644,238 674,246 C694,258 704,282 692,306 C672,324 646,334 626,348 C618,378 612,412 592,438 C572,458 552,464 536,446 C518,418 504,386 488,354 C468,324 452,294 452,264 C452,248 456,238 466,232 Z" />
-
-            <!-- مدغشقر -->
-            <path d="M636,396 C648,392 656,408 650,428 C642,442 632,440 628,424 C628,410 632,400 636,396 Z" />
-
-            <!-- آسيا -->
-            <path d="M622,118 C668,94 736,80 812,86 C878,92 928,118 948,154 C956,192 936,232 904,264 C874,292 844,316 816,334 C794,344 776,332 764,310 C744,296 724,292 702,286 C684,266 666,246 644,232 C626,214 618,188 620,160 Z" />
-
-            <!-- أرخبيل الملايو وإندونيسيا -->
-            <path d="M778,346 C806,344 838,352 868,366 C882,374 878,386 858,388 C832,386 804,378 778,366 Z" />
-
-            <!-- أستراليا ونيوزيلندا -->
-            <path d="M812,378 C848,366 896,368 928,392 C946,412 942,442 914,456 C880,466 840,458 814,438 C798,418 798,392 812,378 Z" />
-            <path d="M956,452 C968,450 976,464 968,478 C958,484 948,474 956,452 Z" />
+          <g id="realWorldCountriesLayer" fill="#131b28" stroke="rgba(212,175,55,0.45)" stroke-width="0.75" stroke-linejoin="round">
+            ${initialPathsMarkup}
           </g>
 
           ${nodesSvg}
