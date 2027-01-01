@@ -1,492 +1,801 @@
 import { LOCALES } from "./locales.js";
 import { sb, fetchSave, persistSave } from "./db.js";
-import { getAllCountries, BUILDING_TYPES } from "./worldData.js";
-import { canBecomeDefenseMinister, runWarOperation } from "./warEngine.js";
-import { renderWorldAndCompound } from "./mapView.js";
+import {
+  BUILDING_TYPES,
+  getAllCountries,
+  getCountryById,
+  createInitialWorldState,
+  getPlotIncome,
+  getUpgradeCost
+} from "./worldData.js";
+import {
+  CABINET_ROLES,
+  WAR_MODES,
+  canAssumeRole,
+  canBecomeDefenseMinister,
+  evaluateWarOperation,
+  annexPlotToCountry,
+  applySanctionEffect,
+  toggleAllianceState
+} from "./warEngine.js";
+import { renderWorldMapSection, renderCompoundSection } from "./mapView.js";
 
 const GRANT_WORKER_URL = "PUT_YOUR_WORKER_URL_HERE";
-const OWNER_UID = "a4325e0b-7e3a-4bf3-944d-eeadb8c6b9b9";
+const OWNER_UID = "a4325e0b-7e3a-4bf3-8630-07450a69e4be";
 
 const COUNTRIES = getAllCountries();
 
 let lang = "ar";
+let authMode = "signin";
 let session = null;
 let profile = null;
 let notice = "";
-let heat = 0;
-let recoveryMode = false;
 let booting = false;
+
+let activeTab = "worldMap";
+let homeCountryId = "EG";
 let selectedCountryId = "EG";
 let selectedPlotIndex = 0;
-let countryFilter = "";
+let searchQuery = "";
+let continentFilter = "all";
 let mapZoom = 1;
+let selectedWarMode = "partial";
 
-let state = {
-  cash: 1500000,
-  media: 10,
-  army: 5,
-  parcels: 1,
-  lawyers: 1,
-  staff: 3,
-  cases: 0,
-  defenseMinister: false,
-  wars: [],
-  world: {}
-};
+let chatInput = "";
+let chatMessages = [
+  { user: "BlackWolf", textAr: "أهلاً بك في الإمبراطورية العالمية.", textEn: "Welcome to the Global Empire." }
+];
 
-const tr = () => LOCALES[lang];
-const isOwner = () => profile?.role === "owner" || session?.user?.id === OWNER_UID;
+let state = createDefaultState();
 
-function syncDirection() {
-  document.documentElement.lang = lang;
-  document.documentElement.dir = lang === "ar" ? "rtl" : "ltr";
+function createDefaultState() {
+  return {
+    cash: 1500000,
+    media: 60,
+    army: 120000,
+    lawyers: 5,
+    staff: 40,
+    cases: 0,
+    heat: 12,
+    homeCountryId: "EG",
+    cabinet: {
+      president: false,
+      defense: false,
+      governor: false,
+      advisor: false,
+      economy: false,
+      diplomacy: false,
+      interior: false,
+      media: false
+    },
+    settings: { sound: true, music: false, notifications: true },
+    missionsClaimed: [],
+    dailyRewardDay: 0,
+    lastRewardAt: 0,
+    events: [
+      { type: "safe", textAr: "تم تفعيل الاستثمار العابر للحدود لجميع الدول.", textEn: "Cross-border investment active worldwide." }
+    ],
+    world: createInitialWorldState("player")
+  };
 }
 
-function ensureCountryPlots(countryId) {
-  if (!state.world || typeof state.world !== "object") state.world = {};
-  if (!state.world[countryId]?.plots) {
-    state.world[countryId] = {
-      plots: Array.from({ length: 6 }, () => ({ type: null, level: 0 }))
-    };
+function isOwnerUser() {
+  return Boolean(session?.user?.id && session.user.id === OWNER_UID);
+}
+
+function t() {
+  return LOCALES[lang] || LOCALES.ar;
+}
+
+function esc(v) {
+  return String(v ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function pushEvent(type, textAr, textEn) {
+  state.events = [{ type, textAr, textEn, at: Date.now() }, ...(state.events || [])].slice(0, 25);
+}
+
+function countOwnedParcels() {
+  const uid = session?.user?.id || "player";
+  let total = 0;
+  for (const cs of Object.values(state.world || {})) {
+    for (const p of cs.plots || []) {
+      if (p.ownerId === uid || p.ownerId === "player") total += 1;
+    }
   }
-  return state.world[countryId];
+  return total;
 }
 
-async function boot() {
-  if (booting) return;
-  booting = true;
+function calculateCycleIncome() {
+  let total = 0;
+  for (const cs of Object.values(state.world || {})) {
+    for (const p of cs.plots || []) {
+      total += getPlotIncome(p);
+    }
+  }
+  const econBonus = state.cabinet?.economy ? 1.2 : 1;
+  return Math.round(total * econBonus);
+}
 
+function normalizeState(raw) {
+  const base = createDefaultState();
+  if (!raw || typeof raw !== "object") return base;
+  const world = { ...base.world };
+  if (raw.world && typeof raw.world === "object") {
+    for (const [k, v] of Object.entries(raw.world)) {
+      world[k] = { ...(world[k] || {}), ...v };
+    }
+  }
+  return {
+    ...base,
+    ...raw,
+    cabinet: { ...base.cabinet, ...(raw.cabinet || {}) },
+    settings: { ...base.settings, ...(raw.settings || {}) },
+    events: Array.isArray(raw.events) ? raw.events : base.events,
+    world
+  };
+}
+
+async function saveCloud(silent = false) {
+  if (!session?.user?.id) return;
   try {
-    const { data, error } = await sb.auth.getSession();
-    if (error) {
-      notice = error.message;
-      session = null;
-      profile = null;
-      draw();
-      return;
+    state.homeCountryId = homeCountryId;
+    await persistSave?.(session.user.id, state);
+    if (!silent) {
+      notice = lang === "ar" ? "تم الحفظ السحابي بنجاح." : "Saved to cloud.";
+      render();
     }
-
-    session = data.session;
-
-    if (session) {
-      const { data: prof, error: profError } = await sb
-        .from("profiles")
-        .select("*")
-        .eq("id", session.user.id)
-        .maybeSingle();
-
-      if (profError) {
-        console.warn("profile fetch warning:", profError.message);
-      }
-
-      profile = prof || null;
-
-      if (!profile && session.user.id === OWNER_UID) {
-        profile = { id: session.user.id, role: "owner" };
-      }
-
-      try {
-        const saved = await fetchSave(session.user.id);
-        if (saved?.state_json && Object.keys(saved.state_json).length) {
-          state = {
-            ...state,
-            ...saved.state_json,
-            world: saved.state_json.world || {},
-            wars: Array.isArray(saved.state_json.wars) ? saved.state_json.wars : []
-          };
-          heat = saved.heat_score ?? 0;
-        }
-      } catch (e) {
-        console.warn("fetchSave warning:", e);
-      }
-
-      ensureCountryPlots(selectedCountryId);
-    } else {
-      profile = null;
+  } catch (err) {
+    if (!silent) {
+      notice = err?.message || (lang === "ar" ? "تعذر الحفظ السحابي." : "Cloud save failed.");
+      render();
     }
+  }
+}
 
-    if (
-      window.location.hash &&
-      (window.location.hash.includes("access_token") || window.location.hash.includes("type=recovery"))
-    ) {
-      window.history.replaceState({}, document.title, window.location.pathname + window.location.search);
+async function loadSessionAndSave() {
+  booting = true;
+  render();
+  try {
+    const { data } = await sb.auth.getSession();
+    session = data?.session || null;
+    if (session?.user?.id) {
+      const saved = await fetchSave?.(session.user.id);
+      if (saved?.state_json) {
+        state = normalizeState(saved.state_json);
+        homeCountryId = state.homeCountryId || "EG";
+        selectedCountryId = homeCountryId;
+      }
+      profile = saved?.profile || { email: session.user.email };
     }
-
-    draw();
+  } catch (err) {
+    notice = err?.message || "";
   } finally {
     booting = false;
+    render();
   }
 }
 
-async function auth(email, password, signup) {
-  notice = "";
-  const res = signup
-    ? await sb.auth.signUp({ email, password })
-    : await sb.auth.signInWithPassword({ email, password });
-  if (res.error) {
-    notice = res.error.message;
-    draw();
-    return;
-  }
-  await boot();
-}
-
-async function signInWithGoogle() {
-  notice = "";
-  const { error } = await sb.auth.signInWithOAuth({
-    provider: "google",
-    options: {
-      redirectTo: window.location.origin
-    }
-  });
-  if (error) {
-    notice = error.message;
-    draw();
-  }
-}
-
-async function resetPassword(email) {
-  notice = "";
-  const cleanEmail = (email || "").trim();
-  if (!cleanEmail) {
-    notice = lang === "ar" ? "اكتب البريد الإلكتروني الأول" : "Enter your email first";
-    draw();
-    return;
-  }
-  const { error } = await sb.auth.resetPasswordForEmail(cleanEmail, {
-    redirectTo: window.location.origin
-  });
-  notice = error
-    ? error.message
-    : (lang === "ar" ? "تم إرسال رابط استعادة كلمة السر لبريدك" : "Reset link sent to your email");
-  draw();
-}
-
-async function updateRecoveredPassword(newPassword) {
-  notice = "";
-  if (!newPassword || newPassword.length < 6) {
-    notice = lang === "ar" ? "كلمة السر لازم تكون 6 أحرف على الأقل" : "Password must be at least 6 characters";
-    draw();
-    return;
-  }
-  const { error } = await sb.auth.updateUser({ password: newPassword });
-  if (error) {
-    notice = error.message;
-    draw();
-    return;
-  }
-  recoveryMode = false;
-  notice = lang === "ar" ? "تم تحديث كلمة السر بنجاح ✅" : "Password updated ✅";
-  await boot();
-}
-
-async function saveGame() {
-  if (!session) return;
-  await persistSave(session.user.id, state, heat);
-  notice = tr().savedOk;
-  draw();
-}
-
-async function sendOwnerGrant(targetEmail, amount) {
-  const res = await fetch(GRANT_WORKER_URL, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${session.access_token}`
-    },
-    body: JSON.stringify({ targetEmail, amount: Number(amount) })
-  });
-  const json = await res.json();
-  if (json.ok) {
-    if (targetEmail.trim().toLowerCase() === session.user.email.toLowerCase()) {
-      state.cash += Number(amount);
-      await persistSave(session.user.id, state, heat);
-    }
-    notice = `Granted $${Number(amount).toLocaleString()} ✅`;
-  } else {
-    notice = json.error || "Grant failed";
-  }
-  draw();
-}
-
-function spend(cost, fn) {
-  if (!isOwner() && state.cash < cost) {
-    notice = lang === "ar" ? "رصيدك مش مكفي" : "Insufficient cash";
-    draw();
-    return;
-  }
-  if (!isOwner()) state.cash -= cost;
-  fn();
-  draw();
-}
-
-function buildOnSelectedPlot(buildingKey) {
-  const b = BUILDING_TYPES[buildingKey];
-  if (!b) return;
-
-  const countryData = ensureCountryPlots(selectedCountryId);
-  const plot = countryData.plots[selectedPlotIndex] || { type: null, level: 0 };
-
-  spend(b.cost, () => {
-    const isUpgrade = plot.type === buildingKey;
-    countryData.plots[selectedPlotIndex] = {
-      type: buildingKey,
-      level: isUpgrade ? (plot.level || 1) + 1 : 1
-    };
-    state.parcels = (state.parcels ?? 0) + (isUpgrade ? 0 : 1);
-    if (buildingKey === "media") state.media += 10;
-    if (buildingKey === "security") {
-      state.army += 5;
-      state.lawyers += 1;
-    }
-    if (buildingKey === "compound") state.staff += 4;
-    heat = Math.max(0, Math.min(100, heat + b.heat));
-    notice = lang === "ar"
-      ? `تم بناء/ترقية ${b.ar} في قطعة #${selectedPlotIndex + 1}`
-      : `Built/upgraded ${b.en} on Plot #${selectedPlotIndex + 1}`;
-  });
-}
-
-function appointDefenseMinister() {
-  if (!canBecomeDefenseMinister(state, profile)) {
-    notice = lang === "ar"
-      ? "تحتاج جيش 25+ ونفوذ 20+ وقطعتين على الأقل لتولي المنصب"
-      : "Requires Army 25+, Media 20+, and 2+ parcels";
-    draw();
-    return;
-  }
-  state.defenseMinister = true;
-  notice = lang === "ar" ? "تم تعيينك وزيراً للدفاع 🎖️" : "Appointed Defense Minister 🎖️";
-  draw();
-}
-
-function triggerWar(opType) {
-  const country = COUNTRIES.find((c) => c.id === selectedCountryId) || COUNTRIES[0];
-  const result = runWarOperation({
-    country,
-    opType,
-    state,
-    heat,
-    isOwner: isOwner()
-  });
-  state = result.state;
-  heat = result.heat;
-  notice = lang === "ar" ? result.messageAr : result.messageEn;
-  draw();
-}
-
-function draw() {
-  syncDirection();
-  const t = tr();
-  const root = document.getElementById("root");
-  if (!root) return;
-
-  if (recoveryMode) {
-    root.innerHTML = `
+function renderAuthScreen() {
+  const L = t();
+  const isAr = lang === "ar";
+  return `
+    <div class="box" style="max-width:460px;margin:40px auto">
       <div class="bar">
-        <h2>${t.appName}</h2>
-        <button class="alt" id="langBtn">${t.switchLang}</button>
-      </div>
-      <div class="box">
-        <h3>${lang === "ar" ? "تعيين كلمة سر جديدة" : "Set New Password"}</h3>
-        <input id="newPw" type="password" placeholder="${lang === "ar" ? "كلمة السر الجديدة" : "New password"}" />
-        <div class="row">
-          <button id="savePwBtn">${lang === "ar" ? "حفظ كلمة السر" : "Save Password"}</button>
-          <button class="alt" id="cancelPwBtn">${lang === "ar" ? "إلغاء" : "Cancel"}</button>
+        <div>
+          <h2>${esc(L.brand)}</h2>
+          <div style="font-size:12px;color:var(--text-muted)">${esc(L.tagline)}</div>
         </div>
-        <div class="msg">${notice}</div>
+        <button type="button" class="alt" data-action="toggle-lang">${esc(L.langToggle)}</button>
+      </div>
+      <h3 style="margin-top:12px">${esc(L.loginTitle)}</h3>
+      <form id="authForm">
+        <input id="authEmail" type="email" required placeholder="${esc(L.email)}" />
+        <input id="authPassword" type="password" required placeholder="${esc(L.password)}" />
+        <div class="row" style="margin-top:6px">
+          <button type="submit">${authMode === "signup" ? esc(L.signUp) : esc(L.signIn)}</button>
+          <button type="button" class="alt" data-action="switch-auth">${authMode === "signup" ? esc(L.signIn) : esc(L.signUp)}</button>
+          <button type="button" class="alt" data-action="google-login">${esc(L.googleSignIn)}</button>
+        </div>
+      </form>
+      <div class="msg">${esc(notice || (isAr ? "يمكنك أيضاً دخول المعاينة المحلية." : "Local preview available."))}</div>
+      <div style="margin-top:8px">
+        <button type="button" class="alt" data-action="guest-preview">${isAr ? "معاينة فورية" : "Instant Preview"}</button>
+      </div>
+    </div>
+  `;
+}
+
+function renderTabContent() {
+  const L = t();
+  const isAr = lang === "ar";
+  const owner = isOwnerUser();
+  const uid = session?.user?.id || "player";
+  const country = getCountryById(selectedCountryId);
+  const cs = state.world[country.id] || { plots: [] };
+
+  if (activeTab === "worldMap") {
+    return renderWorldMapSection({
+      lang,
+      t: L,
+      countries: COUNTRIES,
+      worldState: state.world,
+      selectedCountryId,
+      homeCountryId,
+      searchQuery,
+      continentFilter,
+      zoom: mapZoom,
+      userId: uid,
+      isOwner: owner
+    });
+  }
+
+  if (activeTab === "parcelMap" || activeTab === "buyLand" || activeTab === "buildEstate") {
+    const compoundHtml = renderCompoundSection({
+      lang,
+      t: L,
+      countryId: selectedCountryId,
+      worldState: state.world,
+      selectedPlotIndex,
+      userId: uid,
+      isOwner: owner
+    });
+
+    if (activeTab !== "buildEstate") return compoundHtml;
+
+    const buildingCards = BUILDING_TYPES.map(
+      (b) => `
+      <div class="stat">
+        <strong>${esc(isAr ? b.nameAr : b.nameEn)}</strong>
+        <div>${isAr ? "التكلفة" : "Cost"}: $${b.baseCost.toLocaleString()}</div>
+        <div>${isAr ? "الدخل" : "Income"}: $${b.baseIncome.toLocaleString()}</div>
+        <button type="button" style="margin-top:6px" data-action="set-building-type" data-building="${b.id}">${isAr ? "تعيين للقطعة الحالية" : "Assign to Plot"}</button>
+      </div>
+    `
+    ).join("");
+
+    return `
+      ${compoundHtml}
+      <div class="box">
+        <h3>${esc(L.buildEstate)}</h3>
+        <div class="grid" style="margin-top:10px">${buildingCards}</div>
       </div>
     `;
-    document.getElementById("langBtn").onclick = () => { lang = lang === "ar" ? "en" : "ar"; draw(); };
-    document.getElementById("savePwBtn").onclick = () => updateRecoveredPassword(document.getElementById("newPw").value);
-    document.getElementById("cancelPwBtn").onclick = () => { recoveryMode = false; notice = ""; draw(); };
-    return;
   }
 
-  if (!session) {
-    root.innerHTML = `
-      <div class="bar">
-        <h2>${t.appName}</h2>
-        <button class="alt" id="langBtn">${t.switchLang}</button>
-      </div>
+  if (activeTab === "politics" || activeTab === "defense") {
+    const cards = CABINET_ROLES.filter((r) => (activeTab === "defense" ? r.id === "defense" || r.id === "president" : true))
+      .map((role) => {
+        const active = Boolean(state.cabinet?.[role.id]);
+        const eligible = canAssumeRole(state, role.id, owner);
+        return `
+          <div class="stat">
+            <div class="bar">
+              <strong>${esc(isAr ? role.nameAr : role.nameEn)}</strong>
+              <span class="badge-owner">${active ? (isAr ? "في المنصب" : "Active") : (isAr ? "شاغر" : "Vacant")}</span>
+            </div>
+            <div>${esc(isAr ? role.bonusAr : role.bonusEn)}</div>
+            <div>Cash: $${role.cash.toLocaleString()} | Army: ${role.army.toLocaleString()} | Media: ${role.media}</div>
+            <button type="button" style="margin-top:6px" ${!eligible && !active ? "disabled" : ""} data-action="toggle-role" data-role="${role.id}">
+              ${active ? (isAr ? "إعفاء من المنصب" : "Step Down") : (isAr ? "تولي المنصب" : "Assume Role")}
+            </button>
+          </div>
+        `;
+      })
+      .join("");
+
+    return `
       <div class="box">
-        <h3>${t.signInTitle}</h3>
-        <input id="em" type="email" placeholder="email@example.com" />
-        <input id="pw" type="password" placeholder="password" />
-        <div class="row">
-          <button id="inBtn">${t.login}</button>
-          <button class="alt" id="upBtn">${t.register}</button>
-          <button class="alt" id="googleBtn">${lang === "ar" ? "دخول بجوجل" : "Sign in with Google"}</button>
-          <button class="alt" id="resetBtn">${lang === "ar" ? "نسيت كلمة السر" : "Forgot password"}</button>
-        </div>
-        <div class="msg">${notice}</div>
+        <h2>${activeTab === "defense" ? esc(L.defense) : esc(L.politics)}</h2>
+        <div class="grid" style="margin-top:12px">${cards}</div>
       </div>
     `;
-    document.getElementById("langBtn").onclick = () => { lang = lang === "ar" ? "en" : "ar"; draw(); };
-    document.getElementById("inBtn").onclick = () => auth(document.getElementById("em").value, document.getElementById("pw").value, false);
-    document.getElementById("upBtn").onclick = () => auth(document.getElementById("em").value, document.getElementById("pw").value, true);
-    document.getElementById("googleBtn").onclick = signInWithGoogle;
-    document.getElementById("resetBtn").onclick = () => resetPassword(document.getElementById("em").value);
-    return;
   }
 
-  const filteredCountries = COUNTRIES.filter((c) => {
-    const q = countryFilter.trim().toLowerCase();
-    if (!q) return true;
-    return c.nameAr.toLowerCase().includes(q) || c.nameEn.toLowerCase().includes(q) || c.id.toLowerCase().includes(q);
-  });
+  if (activeTab === "wars") {
+    const modesHtml = Object.values(WAR_MODES)
+      .map(
+        (m) => `
+        <button type="button" class="alt ${selectedWarMode === m.id ? "active" : ""}" data-action="select-war-mode" data-mode="${m.id}">
+          ${esc(isAr ? m.labelAr : m.labelEn)} (${m.armyCost.toLocaleString()})
+        </button>
+      `
+      )
+      .join("");
 
-  const mapSectionHtml = renderWorldAndCompound({
-    lang,
-    countries: filteredCountries.length ? filteredCountries : COUNTRIES,
-    selectedCountryId,
-    selectedPlotIndex,
-    worldState: state.world || {},
-    defenseMinister: Boolean(state.defenseMinister),
-    canAppointMinister: canBecomeDefenseMinister(state, profile),
-    isOwner: isOwner(),
-    notice,
-    zoom: mapZoom
-  });
+    return `
+      <div class="box">
+        <div class="bar">
+          <h2>${esc(L.wars)} — ${country.flag} ${esc(isAr ? country.nameAr : country.nameEn)}</h2>
+          <select data-action="select-country-dropdown">
+            ${COUNTRIES.map((c) => `<option value="${c.id}" ${c.id === country.id ? "selected" : ""}>${c.flag} ${esc(isAr ? c.nameAr : c.nameEn)}</option>`).join("")}
+          </select>
+        </div>
+        <div class="row" style="margin:12px 0">${modesHtml}</div>
+        <div class="row">
+          <button type="button" class="danger" data-action="launch-war">${isAr ? "تنفيذ العملية العسكرية" : "Launch Operation"}</button>
+          <button type="button" class="alt" data-action="toggle-sanction">${cs.sanctioned ? (isAr ? "رفع العقوبات" : "Lift Sanctions") : (isAr ? "فرض عقوبات" : "Sanction")}</button>
+          <button type="button" class="emerald" data-action="toggle-alliance">${cs.allied ? (isAr ? "فسخ التحالف" : "Break Pact") : esc(L.allianceBtn)}</button>
+        </div>
+      </div>
+    `;
+  }
 
-  root.innerHTML = `
-    <div class="bar">
-      <h2>${t.appName} ${isOwner() ? "👑" : ""} ${state.defenseMinister ? "🎖️" : ""}</h2>
+  if (activeTab === "economy") {
+    return `
+      <div class="box">
+        <h2>${esc(L.economy)}</h2>
+        <div class="grid" style="margin-top:10px">
+          <div class="stat"><div>${isAr ? "الدخل الدوري" : "Cycle Income"}</div><strong>$${calculateCycleIncome().toLocaleString()}</strong></div>
+          <div class="stat"><div>${isAr ? "القطع المملوكة" : "Owned Parcels"}</div><strong>${countOwnedParcels()}</strong></div>
+          <div class="stat"><div>${esc(L.resHeat)}</div><strong>${state.heat}%</strong></div>
+        </div>
+        <div class="row" style="margin-top:12px">
+          <button type="button" class="emerald" data-action="collect-income">${isAr ? "تحصيل العوائد" : "Collect Revenue"}</button>
+          <button type="button" class="alt" data-action="hire-lawyers">${isAr ? "تعيين فريق قانوني ($75K)" : "Hire Lawyers ($75K)"}</button>
+          <button type="button" class="alt" data-action="boost-media">${isAr ? "حملة إعلامية ($60K)" : "Media Campaign ($60K)"}</button>
+        </div>
+      </div>
+    `;
+  }
+
+  if (activeTab === "ownerConsole") {
+    return `
+      <div class="box">
+        <h2>${esc(L.ownerConsole)}</h2>
+        <div class="msg">${owner ? (isAr ? "حساب المالك مفعّل بالكامل." : "Owner privileges active.") : (isAr ? "بعض صلاحيات المنح تتطلب حساب المالك أو Worker." : "Granting requires Owner or Worker.")}</div>
+        <div class="row" style="margin-top:10px">
+          <input id="grantEmail" type="email" placeholder="${esc(L.grantEmail)}" style="max-width:260px;margin:0" />
+          <input id="grantAmount" type="number" value="500000" style="max-width:160px;margin:0" />
+          <button type="button" data-action="grant-funds">${esc(L.grantBtn)}</button>
+        </div>
+      </div>
+    `;
+  }
+
+  if (activeTab === "settings") {
+    return `
+      <div class="box">
+        <h2>${esc(L.settings)}</h2>
+        <div class="row" style="margin-top:10px">
+          <button type="button" class="alt" data-action="toggle-lang">${esc(L.langToggle)}</button>
+          <button type="button" class="emerald" data-action="save-cloud">${esc(L.saveNow)}</button>
+        </div>
+      </div>
+    `;
+  }
+
+  const standings = [
+    { name: isAr ? "إمبراطورية الذئب الأسود" : "Black Wolf Empire", score: 100 + countOwnedParcels() * 18 },
+    { name: "US Bloc", score: 92 },
+    { name: "CN Bloc", score: 88 },
+    { name: "EU Pact", score: 81 }
+  ];
+
+  return `
+    <div class="box">
+      <h2>${esc(t()[activeTab] || activeTab)}</h2>
+      <div class="grid" style="margin-top:10px">
+        ${standings.map((s, i) => `<div class="stat"><div>#${i + 1}</div><strong>${esc(s.name)} — ${s.score}</strong></div>`).join("")}
+      </div>
+      <div class="row" style="margin-top:12px">
+        <button type="button" class="emerald" data-action="claim-reward">${isAr ? "استلام مكافأة (+$120K)" : "Claim Reward (+$120K)"}</button>
+      </div>
+    </div>
+  `;
+}
+
+function renderApp() {
+  const L = t();
+  const isAr = lang === "ar";
+  const owner = isOwnerUser();
+  const home = getCountryById(homeCountryId);
+
+  const navTabs = [
+    ["worldMap", L.worldMap],
+    ["parcelMap", L.parcelMap],
+    ["buyLand", L.buyLand],
+    ["buildEstate", L.buildEstate],
+    ["economy", L.economy],
+    ["politics", L.politics],
+    ["defense", L.defense],
+    ["wars", L.wars],
+    ["alliances", L.alliances],
+    ["leaderboard", L.leaderboard],
+    ["missions", L.missions],
+    ["rewards", L.rewards],
+    ["store", L.store],
+    ["settings", L.settings],
+    ...(owner || !session ? [["ownerConsole", L.ownerConsole]] : [])
+  ];
+
+  const feedHtml = (state.events || [])
+    .slice(0, 8)
+    .map((ev) => `<div class="feed-item ${ev.type || ""}">${esc(isAr ? ev.textAr : ev.textEn)}</div>`)
+    .join("");
+
+  const chatHtml = chatMessages
+    .slice(-5)
+    .map((m) => `<div class="feed-item"><strong>${esc(m.user)}:</strong> ${esc(isAr ? m.textAr || m.textEn : m.textEn || m.textAr)}</div>`)
+    .join("");
+
+  return `
+    <div class="box bar">
       <div class="row">
-        <button class="alt" id="saveBtn">${t.saveCloud}</button>
-        <button class="alt" id="langBtn">${t.switchLang}</button>
-        <button class="alt" id="outBtn">${t.logout}</button>
+        <div>
+          <h2>${esc(L.brand)}</h2>
+          <div style="font-size:12px;color:var(--text-muted)">${home.flag} ${esc(isAr ? home.nameAr : home.nameEn)} • ${esc(L.tagline)}</div>
+        </div>
+        ${owner ? `<span class="badge-owner">${esc(L.ownerBadge)}</span>` : ""}
+      </div>
+      <div class="row">
+        <button type="button" class="alt" data-action="toggle-lang">${esc(L.langToggle)}</button>
+        <button type="button" class="emerald" data-action="save-cloud">${esc(L.saveNow)}</button>
+        ${session ? `<button type="button" class="alt" data-action="sign-out">${esc(L.signOut)}</button>` : ""}
       </div>
     </div>
 
     <div class="box grid">
-      <div class="stat"><div>${t.cash}</div><strong>${isOwner() ? "∞" : "$" + Number(state.cash).toLocaleString()}</strong></div>
-      <div class="stat"><div>${t.media}</div><strong>${state.media}</strong></div>
-      <div class="stat"><div>${t.army}</div><strong>${state.army}</strong></div>
-      <div class="stat"><div>${t.heat}</div><strong>${heat}</strong></div>
+      <div class="stat"><div>${L.resCash}</div><strong>${owner ? L.infiniteCash : `$${Number(state.cash || 0).toLocaleString()}`}</strong></div>
+      <div class="stat"><div>${L.resMedia}</div><strong>${Number(state.media || 0)}</strong></div>
+      <div class="stat"><div>${L.resArmy}</div><strong>${Number(state.army || 0).toLocaleString()}</strong></div>
+      <div class="stat"><div>${L.resParcels}</div><strong>${countOwnedParcels()}</strong></div>
+      <div class="stat"><div>${L.resLawyers}</div><strong>${Number(state.lawyers || 0)}</strong></div>
+      <div class="stat"><div>${L.resStaff}</div><strong>${Number(state.staff || 0)}</strong></div>
+      <div class="stat"><div>${L.resCases}</div><strong>${Number(state.cases || 0)}</strong></div>
+      <div class="stat"><div>${L.resHeat}</div><strong>${Number(state.heat || 0)}%</strong></div>
     </div>
 
-    ${mapSectionHtml}
+    <div class="empire-shell">
+      <div class="box side-nav">
+        ${navTabs.map(([id, label]) => `<button type="button" class="alt ${activeTab === id ? "active" : ""}" data-tab="${id}">${esc(label)}</button>`).join("")}
+      </div>
+
+      <div>
+        ${renderTabContent()}
+        ${notice ? `<div class="box msg">${esc(notice)}</div>` : ""}
+      </div>
+
+      <div class="box">
+        <h3>${esc(L.globalEvents)}</h3>
+        <div class="feed-list" style="margin-top:8px">${feedHtml}</div>
+        <h3 style="margin-top:14px">${esc(L.topEmpires)}</h3>
+        <div class="feed-list" style="margin-top:8px">
+          <div class="feed-item safe">1. Black Wolf Empire (${home.id})</div>
+          <div class="feed-item">2. US Bloc</div>
+          <div class="feed-item war">3. CN Bloc</div>
+        </div>
+      </div>
+    </div>
 
     <div class="box">
-      <div class="row">
-        <button class="alt" id="lawBtn">${t.hireLaw}</button>
-        <button class="alt" id="staffBtn">${t.recruitDesk}</button>
-        <button class="alt" id="defBtn">${t.defenseContract}</button>
+      <div class="bar">
+        <div class="row">
+          <span class="badge-owner status-war">${esc(L.urgentTicker)}</span>
+          <span style="font-size:13px">${esc(state.events?.[0]?.[isAr ? "textAr" : "textEn"] || L.tagline)}</span>
+        </div>
+        <div class="row" style="font-size:12px;color:var(--text-muted)">
+          <span class="badge-owner status-safe">${esc(L.connected)}</span>
+          <span>${esc(L.worldClock)}: ${new Date().toUTCString().slice(17, 22)} UTC</span>
+        </div>
       </div>
-      <p>${t.summary(state)}</p>
+      <div class="feed-list" style="margin-top:8px">${chatHtml}</div>
+      <div class="row" style="margin-top:8px">
+        <input id="chatInput" type="text" value="${esc(chatInput)}" placeholder="${esc(L.publicChat)}..." style="flex:1;margin:0" />
+        <button type="button" data-action="send-chat">${isAr ? "إرسال" : "Send"}</button>
+      </div>
     </div>
-
-    ${isOwner() ? `
-      <div class="box">
-        <h3>${t.ownerTitle}</h3>
-        <input id="targetMail" type="email" placeholder="${t.targetEmail}" />
-        <input id="grantAmt" type="number" value="10000000" />
-        <button id="grantBtn">${t.grantMoney}</button>
-      </div>
-    ` : ""}
   `;
-
-  document.getElementById("langBtn").onclick = () => { lang = lang === "ar" ? "en" : "ar"; draw(); };
-  document.getElementById("outBtn").onclick = async () => { await sb.auth.signOut(); await boot(); };
-  document.getElementById("saveBtn").onclick = saveGame;
-
-  document.getElementById("lawBtn").onclick = () => spend(120000, () => { state.lawyers += 1; heat = Math.max(0, heat - 8); });
-  document.getElementById("staffBtn").onclick = () => spend(80000, () => { state.staff += 5; });
-  document.getElementById("defBtn").onclick = () => spend(600000, () => { state.army += 20; state.cases += 1; });
-
-  const searchInput = document.getElementById("countrySearch");
-  if (searchInput) {
-    searchInput.value = countryFilter;
-    searchInput.oninput = (e) => {
-      countryFilter = e.target.value;
-      draw();
-    };
-  }
-
-  document.querySelectorAll(".map-country[data-cid]").forEach((node) => {
-    node.onclick = () => {
-      selectedCountryId = node.dataset.cid;
-      selectedPlotIndex = 0;
-      ensureCountryPlots(selectedCountryId);
-      draw();
-    };
-  });
-
-  const zoomInBtn = document.getElementById("zoomInBtn");
-  if (zoomInBtn) {
-    zoomInBtn.onclick = () => {
-      mapZoom = Math.min(1.8, Number((mapZoom + 0.2).toFixed(1)));
-      draw();
-    };
-  }
-
-  const zoomOutBtn = document.getElementById("zoomOutBtn");
-  if (zoomOutBtn) {
-    zoomOutBtn.onclick = () => {
-      mapZoom = Math.max(1, Number((mapZoom - 0.2).toFixed(1)));
-      draw();
-    };
-  }
-
-  document.querySelectorAll(".chip[data-cid]").forEach((btn) => {
-    btn.onclick = () => {
-      selectedCountryId = btn.dataset.cid;
-      selectedPlotIndex = 0;
-      ensureCountryPlots(selectedCountryId);
-      draw();
-    };
-  });
-
-  document.querySelectorAll(".plot-card[data-plot]").forEach((card) => {
-    card.onclick = () => {
-      selectedPlotIndex = Number(card.dataset.plot) || 0;
-      notice = lang === "ar" ? `تم اختيار قطعة #${selectedPlotIndex + 1}` : `Selected Plot #${selectedPlotIndex + 1}`;
-      draw();
-    };
-  });
-
-  document.querySelectorAll(".build-btn[data-btype]").forEach((btn) => {
-    btn.onclick = () => buildOnSelectedPlot(btn.dataset.btype);
-  });
-
-  const ministerBtn = document.getElementById("appointMinisterBtn");
-  if (ministerBtn) ministerBtn.onclick = appointDefenseMinister;
-
-  const warDetBtn = document.getElementById("warDetBtn");
-  if (warDetBtn) warDetBtn.onclick = () => triggerWar("deterrence");
-
-  const warPartBtn = document.getElementById("warPartBtn");
-  if (warPartBtn) warPartBtn.onclick = () => triggerWar("partial");
-
-  const warInvBtn = document.getElementById("warInvBtn");
-  if (warInvBtn) warInvBtn.onclick = () => triggerWar("invasion");
-
-  if (isOwner()) {
-    document.getElementById("grantBtn").onclick = () => {
-      const targetMail = document.getElementById("targetMail").value;
-      const grantAmt = document.getElementById("grantAmt").value;
-      sendOwnerGrant(targetMail, grantAmt);
-    };
-  }
 }
 
-sb.auth.onAuthStateChange(async (event, nextSession) => {
-  session = nextSession;
-  if (event === "PASSWORD_RECOVERY") {
-    recoveryMode = true;
-    draw();
+function render() {
+  const root = document.getElementById("root");
+  if (!root) return;
+  document.documentElement.lang = lang;
+  document.documentElement.dir = lang === "ar" ? "rtl" : "ltr";
+  root.innerHTML = booting
+    ? `<div class="box"><h3>${lang === "ar" ? "جاري تحميل الإمبراطورية..." : "Loading Empire..."}</h3></div>`
+    : !session && activeTab !== "preview"
+      ? renderAuthScreen()
+      : renderApp();
+}
+
+document.addEventListener("click", async (e) => {
+  const target = e.target.closest("button, [data-country-id], [data-plot-index]");
+  if (!target) return;
+
+  const countryNodeId = target.getAttribute("data-country-id");
+  if (countryNodeId) {
+    selectedCountryId = countryNodeId;
+    selectedPlotIndex = 0;
+    notice = "";
+    render();
     return;
   }
-  if (event === "SIGNED_IN" && session) {
-    await boot();
+
+  const plotIdxAttr = target.getAttribute("data-plot-index");
+  if (plotIdxAttr !== null && !target.getAttribute("data-action")) {
+    selectedPlotIndex = Number(plotIdxAttr) || 0;
+    render();
     return;
   }
-  if (!session) {
-    profile = null;
-    recoveryMode = false;
-    draw();
+
+  const tab = target.getAttribute("data-tab");
+  if (tab) {
+    activeTab = tab;
+    notice = "";
+    render();
+    return;
+  }
+
+  const continent = target.getAttribute("data-continent");
+  if (continent) {
+    continentFilter = continent;
+    render();
+    return;
+  }
+
+  const zoom = target.getAttribute("data-zoom");
+  if (zoom === "in") mapZoom = Math.min(2.4, Number((mapZoom + 0.2).toFixed(1)));
+  if (zoom === "out") mapZoom = Math.max(0.8, Number((mapZoom - 0.2).toFixed(1)));
+  if (zoom === "reset") mapZoom = 1;
+  if (zoom) {
+    render();
+    return;
+  }
+
+  const action = target.getAttribute("data-action");
+  if (!action) return;
+
+  const owner = isOwnerUser();
+  const uid = session?.user?.id || "player";
+
+  if (action === "toggle-lang") {
+    lang = lang === "ar" ? "en" : "ar";
+    render();
+  } else if (action === "switch-auth") {
+    authMode = authMode === "signin" ? "signup" : "signin";
+    notice = "";
+    render();
+  } else if (action === "guest-preview") {
+    activeTab = "preview";
+    render();
+  } else if (action === "google-login") {
+    await sb.auth.signInWithOAuth({ provider: "google" });
+  } else if (action === "sign-out") {
+    await sb.auth.signOut();
+    session = null;
+    activeTab = "worldMap";
+    render();
+  } else if (action === "save-cloud") {
+    await saveCloud(false);
+  } else if (action === "set-home") {
+    homeCountryId = target.getAttribute("data-country") || selectedCountryId;
+    state.homeCountryId = homeCountryId;
+    pushEvent("safe", `تم تعيين ${homeCountryId} كمقر للإمبراطورية.`, `Home set to ${homeCountryId}.`);
+    await saveCloud(true);
+    render();
+  } else if (action === "back-to-map") {
+    activeTab = "worldMap";
+    render();
+  } else if (action === "open-war") {
+    selectedCountryId = target.getAttribute("data-country") || selectedCountryId;
+    activeTab = "wars";
+    render();
+  } else if (action === "select-war-mode") {
+    selectedWarMode = target.getAttribute("data-mode") || "partial";
+    render();
+  } else if (action === "toggle-alliance") {
+    const cid = target.getAttribute("data-country") || selectedCountryId;
+    state.world[cid] = toggleAllianceState(state.world[cid]);
+    pushEvent("safe", `تحديث حالة التحالف مع ${cid}.`, `Alliance updated with ${cid}.`);
+    await saveCloud(true);
+    render();
+  } else if (action === "toggle-sanction") {
+    const cid = selectedCountryId;
+    const next = !state.world[cid]?.sanctioned;
+    state.world[cid] = applySanctionEffect(state.world[cid], next);
+    pushEvent("war", `تحديث العقوبات على ${cid}.`, `Sanctions updated for ${cid}.`);
+    await saveCloud(true);
+    render();
+  } else if (action === "launch-war") {
+    const c = getCountryById(selectedCountryId);
+    const res = evaluateWarOperation(state, c, selectedWarMode, owner);
+    if (!res.ok) {
+      notice = lang === "ar" ? res.reasonAr : res.reasonEn;
+      render();
+      return;
+    }
+    state.army = res.nextArmy;
+    state.heat = res.nextHeat;
+    if (!owner) state.cash = Math.max(0, Number(state.cash || 0) + res.cashDelta);
+    const cs = state.world[c.id];
+    if (cs && res.capturePlots > 0) {
+      let captured = 0;
+      cs.plots = cs.plots.map((p) => {
+        if (captured < res.capturePlots && p.ownerId !== uid) {
+          captured += 1;
+          return { ...p, ownerId: uid, annexedByCountryId: homeCountryId, underDispute: false };
+        }
+        return p;
+      });
+    }
+    cs.war = res.won;
+    pushEvent("war", `${c.nameAr}: ${res.won ? "نجاح العملية" : "فشل العملية"} (${res.mode.labelAr}).`, `${c.nameEn}: ${res.won ? "Success" : "Failed"}.`);
+    notice = lang === "ar" ? `نسبة النجاح كانت ${res.chance}%` : `Success chance was ${res.chance}%`;
+    await saveCloud(true);
+    render();
+  } else if (action === "buy-plot") {
+    const cid = target.getAttribute("data-country") || selectedCountryId;
+    const pidx = Number(target.getAttribute("data-plot") ?? selectedPlotIndex);
+    const cs = state.world[cid];
+    const plot = cs?.plots?.[pidx];
+    if (!plot) return;
+    const price = Number(plot.price || 150000);
+    if (!owner && state.cash < price) {
+      notice = lang === "ar" ? "الرصيد غير كافٍ." : "Insufficient cash.";
+      render();
+      return;
+    }
+    if (!owner) state.cash -= price;
+    plot.ownerId = uid;
+    pushEvent("safe", `تم شراء القطعة #${pidx + 1} في ${cid}.`, `Purchased plot #${pidx + 1} in ${cid}.`);
+    await saveCloud(true);
+    render();
+  } else if (action === "annex-plot") {
+    const cid = target.getAttribute("data-country") || selectedCountryId;
+    const pidx = Number(target.getAttribute("data-plot") ?? selectedPlotIndex);
+    const res = annexPlotToCountry(state.world, cid, pidx, homeCountryId, uid);
+    if (!res.ok) {
+      notice = lang === "ar" ? res.reasonAr : res.reasonEn;
+      render();
+      return;
+    }
+    if (!owner && state.cash < res.cost) {
+      notice = lang === "ar" ? "الرصيد غير كافٍ لضم القطعة للدولة." : "Insufficient cash for annexation.";
+      render();
+      return;
+    }
+    if (!owner) state.cash -= res.cost;
+    state.world = res.world;
+    pushEvent("safe", `ضمت الدولة القطعة #${pidx + 1} من ${cid} لصالح ${homeCountryId}.`, `Annexed plot #${pidx + 1} from ${cid} into ${homeCountryId}.`);
+    await saveCloud(true);
+    render();
+  } else if (action === "upgrade-plot") {
+    const cid = target.getAttribute("data-country") || selectedCountryId;
+    const pidx = Number(target.getAttribute("data-plot") ?? selectedPlotIndex);
+    const plot = state.world[cid]?.plots?.[pidx];
+    if (!plot) return;
+    const cost = getUpgradeCost(plot);
+    if (!owner && state.cash < cost) {
+      notice = lang === "ar" ? "الرصيد غير كافٍ للترقية." : "Insufficient cash to upgrade.";
+      render();
+      return;
+    }
+    if (!owner) state.cash -= cost;
+    plot.buildingId = plot.buildingId || plot.suggestedType || "compound";
+    plot.level = Number(plot.level || 0) + 1;
+    plot.ownerId = plot.ownerId || uid;
+    pushEvent("safe", `ترقية مشروع في ${cid} إلى مستوى ${plot.level}.`, `Upgraded project in ${cid} to Lv.${plot.level}.`);
+    await saveCloud(true);
+    render();
+  } else if (action === "set-building-type") {
+    const bId = target.getAttribute("data-building");
+    const plot = state.world[selectedCountryId]?.plots?.[selectedPlotIndex];
+    if (plot && bId) {
+      plot.suggestedType = bId;
+      if (!plot.buildingId) plot.buildingId = bId;
+      notice = lang === "ar" ? "تم تعيين نوع المشروع للقطعة." : "Project type assigned.";
+      render();
+    }
+  } else if (action === "toggle-role") {
+    const roleId = target.getAttribute("data-role");
+    const role = CABINET_ROLES.find((r) => r.id === roleId);
+    if (!role) return;
+    const current = Boolean(state.cabinet?.[roleId]);
+    if (!current && !canAssumeRole(state, roleId, owner)) {
+      notice = lang === "ar" ? "الموارد لا تكفي لتولي المنصب." : "Insufficient resources for this role.";
+      render();
+      return;
+    }
+    if (!current && !owner) {
+      state.cash = Math.max(0, state.cash - role.cash);
+    }
+    state.cabinet[roleId] = !current;
+    pushEvent("safe", `${role.nameAr}: ${!current ? "تم التعيين" : "تم الإعفاء"}.`, `${role.nameEn}: ${!current ? "Appointed" : "Removed"}.`);
+    await saveCloud(true);
+    render();
+  } else if (action === "collect-income") {
+    const inc = calculateCycleIncome() || 50000;
+    state.cash += inc;
+    pushEvent("safe", `تم تحصيل عوائد بقيمة $${inc.toLocaleString()}.`, `Collected $${inc.toLocaleString()}.`);
+    await saveCloud(true);
+    render();
+  } else if (action === "hire-lawyers") {
+    if (!owner && state.cash < 75000) return;
+    if (!owner) state.cash -= 75000;
+    state.lawyers += 2;
+    render();
+  } else if (action === "boost-media") {
+    if (!owner && state.cash < 60000) return;
+    if (!owner) state.cash -= 60000;
+    state.media += 15;
+    render();
+  } else if (action === "claim-reward") {
+    state.cash += 120000;
+    state.dailyRewardDay = Number(state.dailyRewardDay || 0) + 1;
+    pushEvent("safe", "تم استلام المكافأة اليومية.", "Daily reward claimed.");
+    await saveCloud(true);
+    render();
+  } else if (action === "grant-funds") {
+    const email = document.getElementById("grantEmail")?.value?.trim();
+    const amount = Number(document.getElementById("grantAmount")?.value || 0);
+    if (GRANT_WORKER_URL.startsWith("http")) {
+      await fetch(GRANT_WORKER_URL, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email, amount })
+      });
+    } else if (owner) {
+      state.cash += amount;
+    }
+    notice = lang === "ar" ? "تم تنفيذ أمر المنح." : "Grant processed.";
+    render();
+  } else if (action === "send-chat") {
+    const inputEl = document.getElementById("chatInput");
+    const val = (inputEl?.value || chatInput).trim();
+    if (!val) return;
+    chatMessages.push({ user: profile?.email?.split("@")[0] || "Commander", textAr: val, textEn: val });
+    chatInput = "";
+    render();
   }
 });
 
-boot();
+document.addEventListener("input", (e) => {
+  if (e.target?.id === "mapSearchInput") {
+    searchQuery = e.target.value;
+    render();
+  } else if (e.target?.id === "chatInput") {
+    chatInput = e.target.value;
+  }
+});
+
+document.addEventListener("change", (e) => {
+  if (e.target?.getAttribute("data-action") === "select-country-dropdown") {
+    selectedCountryId = e.target.value;
+    selectedPlotIndex = 0;
+    render();
+  }
+});
+
+document.addEventListener("submit", async (e) => {
+  if (e.target?.id !== "authForm") return;
+  e.preventDefault();
+  const email = document.getElementById("authEmail")?.value?.trim();
+  const password = document.getElementById("authPassword")?.value || "";
+  const res =
+    authMode === "signup"
+      ? await sb.auth.signUp({ email, password })
+      : await sb.auth.signInWithPassword({ email, password });
+  if (res.error) {
+    notice = res.error.message;
+    render();
+    return;
+  }
+  await loadSessionAndSave();
+});
+
+sb.auth.onAuthStateChange(async (_event, nextSession) => {
+  session = nextSession;
+  if (session?.user?.id) {
+    await loadSessionAndSave();
+  } else {
+    render();
+  }
+});
+
+loadSessionAndSave();
