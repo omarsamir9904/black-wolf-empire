@@ -19,6 +19,7 @@ let booting = false;
 let selectedCountryId = "EG";
 let selectedPlotIndex = 0;
 let countryFilter = "";
+let mapZoom = 1;
 
 let state = {
   cash: 1500000,
@@ -339,11 +340,13 @@ function draw() {
     lang,
     countries: filteredCountries.length ? filteredCountries : COUNTRIES,
     selectedCountryId,
+    selectedPlotIndex,
     worldState: state.world || {},
     defenseMinister: Boolean(state.defenseMinister),
     canAppointMinister: canBecomeDefenseMinister(state, profile),
     isOwner: isOwner(),
-    notice
+    notice,
+    zoom: mapZoom
   });
 
   root.innerHTML = `
@@ -397,6 +400,31 @@ function draw() {
     searchInput.value = countryFilter;
     searchInput.oninput = (e) => {
       countryFilter = e.target.value;
+      draw();
+    };
+  }
+
+  document.querySelectorAll(".map-country[data-cid]").forEach((node) => {
+    node.onclick = () => {
+      selectedCountryId = node.dataset.cid;
+      selectedPlotIndex = 0;
+      ensureCountryPlots(selectedCountryId);
+      draw();
+    };
+  });
+
+  const zoomInBtn = document.getElementById("zoomInBtn");
+  if (zoomInBtn) {
+    zoomInBtn.onclick = () => {
+      mapZoom = Math.min(1.8, Number((mapZoom + 0.2).toFixed(1)));
+      draw();
+    };
+  }
+
+  const zoomOutBtn = document.getElementById("zoomOutBtn");
+  if (zoomOutBtn) {
+    zoomOutBtn.onclick = () => {
+      mapZoom = Math.max(1, Number((mapZoom - 0.2).toFixed(1)));
       draw();
     };
   }
