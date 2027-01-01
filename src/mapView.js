@@ -9,13 +9,15 @@ function esc(v) {
 }
 
 function getCountryTint(cs = {}, isSelected = false, isHome = false, userId = "player") {
-  if (cs.war) return "#dc2626";
+  if (cs.war) return "#ef4444";
   if (cs.allied) return "#10b981";
   if (isSelected) return "#fde68a";
   if (isHome) return "#d4af37";
-  const ownedCount = (cs.plots || []).filter((p) => p.ownerId === userId || p.ownerId === "player" || p.annexedByCountryId).length;
+  const ownedCount = (cs.plots || []).filter(
+    (p) => p.ownerId === userId || p.ownerId === "player" || p.annexedByCountryId
+  ).length;
   if (ownedCount > 0) return "#c9a227";
-  return "#64748b";
+  return "#94a3b8";
 }
 
 export function renderWorldMapSection({
@@ -51,18 +53,18 @@ export function renderWorldMapSection({
       const isSelected = c.id === selected.id;
       const isHome = c.id === homeCountryId;
       const fill = getCountryTint(cs, isSelected, isHome, userId);
-      const r = isSelected ? 8.2 : isHome ? 7 : 4.4;
+      const r = isSelected ? 8.2 : isHome ? 7 : 4.2;
       const label = esc(isAr ? c.nameAr : c.nameEn);
       const showLabel = isSelected || isHome || filtered.length <= 28 || c.gdp.endsWith("T");
 
       return `
         <g class="map-node" data-country-id="${esc(c.id)}" style="cursor:pointer">
-          ${isSelected ? `<circle cx="${c.x}" cy="${c.y}" r="14.5" fill="none" stroke="#fde68a" stroke-width="1.8" opacity="0.95" />` : ""}
-          ${cs.war ? `<circle cx="${c.x}" cy="${c.y}" r="12" fill="none" stroke="#ef4444" stroke-width="1.6" opacity="0.9" />` : ""}
-          <circle cx="${c.x}" cy="${c.y}" r="${r}" fill="${fill}" stroke="#06080c" stroke-width="1.4" />
+          ${isSelected ? `<circle cx="${c.x}" cy="${c.y}" r="15" fill="none" stroke="#fde68a" stroke-width="1.8" opacity="0.95" />` : ""}
+          ${cs.war ? `<circle cx="${c.x}" cy="${c.y}" r="12.5" fill="none" stroke="#ef4444" stroke-width="1.6" opacity="0.9" />` : ""}
+          <circle cx="${c.x}" cy="${c.y}" r="${r}" fill="${fill}" stroke="#05070b" stroke-width="1.3" />
           ${
             showLabel
-              ? `<text x="${c.x}" y="${c.y - 10}" text-anchor="middle" fill="#f8fafc" font-size="9.5" font-weight="${isSelected || isHome ? "700" : "600"}" paint-order="stroke" stroke="#06080c" stroke-width="3.2">${label}</text>`
+              ? `<text x="${c.x}" y="${c.y - 10}" text-anchor="middle" fill="#f8fafc" font-size="9.5" font-weight="${isSelected || isHome ? "700" : "600"}" paint-order="stroke" stroke="#05070b" stroke-width="3.4">${label}</text>`
               : ""
           }
         </g>
@@ -89,7 +91,9 @@ export function renderWorldMapSection({
     .join("");
 
   const selectedPlots = selectedState.plots || [];
-  const ownedPlotsCount = selectedPlots.filter((p) => p.ownerId === userId || p.ownerId === "player" || isOwner).length;
+  const ownedPlotsCount = selectedPlots.filter(
+    (p) => p.ownerId === userId || p.ownerId === "player" || isOwner
+  ).length;
   const annexedCount = Number(selectedState.annexedPlotsCount || 0);
 
   return `
@@ -116,30 +120,64 @@ export function renderWorldMapSection({
         <svg viewBox="0 0 1000 500" style="width:${Math.round(zoom * 100)}%;min-width:100%;display:block;height:auto">
           <defs>
             <pattern id="gridPattern" width="50" height="50" patternUnits="userSpaceOnUse">
-              <path d="M 50 0 L 0 0 0 50" fill="none" stroke="rgba(212,175,55,0.08)" stroke-width="1" />
+              <path d="M 50 0 L 0 0 0 50" fill="none" stroke="rgba(212,175,55,0.06)" stroke-width="1" />
             </pattern>
             <linearGradient id="oceanGrad" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stop-color="#070b12" />
-              <stop offset="100%" stop-color="#0c121d" />
+              <stop offset="0%" stop-color="#04060a" />
+              <stop offset="55%" stop-color="#070b12" />
+              <stop offset="100%" stop-color="#05070c" />
             </linearGradient>
+            <filter id="landGlow" x="-10%" y="-10%" width="120%" height="120%">
+              <feDropShadow dx="0" dy="0" stdDeviation="2.2" flood-color="#d4af37" flood-opacity="0.16" />
+            </filter>
           </defs>
+
           <rect width="1000" height="500" fill="url(#oceanGrad)" />
           <rect width="1000" height="500" fill="url(#gridPattern)" />
 
-          <!-- قارات تقريبية واضحة بحدود ذهبية خفيفة -->
-          <g fill="#161d29" stroke="rgba(212,175,55,0.28)" stroke-width="1.3">
+          <!-- خطوط عرض واستواء خفيفة -->
+          <g stroke="rgba(212,175,55,0.12)" stroke-width="0.9" stroke-dasharray="4 6">
+            <line x1="0" y1="125" x2="1000" y2="125" />
+            <line x1="0" y1="250" x2="1000" y2="250" />
+            <line x1="0" y1="375" x2="1000" y2="375" />
+          </g>
+
+          <!-- خريطة قارات بسواحل ومنحنيات أقرب للواقع -->
+          <g fill="#101722" stroke="rgba(212,175,55,0.42)" stroke-width="1.35" stroke-linejoin="round" filter="url(#landGlow)">
+            <!-- جرينلاند -->
+            <path d="M325,46 C362,34 415,36 446,56 C434,82 406,96 368,96 C340,94 322,74 325,46 Z" />
+
             <!-- أمريكا الشمالية -->
-            <path d="M70,115 L175,78 L285,92 L325,148 L272,215 L228,252 L175,272 L135,232 L92,185 Z" />
+            <path d="M58,118 C92,90 148,74 218,78 C272,82 325,104 352,130 C338,154 306,166 286,184 C272,205 256,226 232,242 C214,255 212,268 196,276 C176,278 166,262 152,248 C134,230 118,214 102,192 C82,168 54,148 58,118 Z" />
+
+            <!-- أمريكا الوسطى والكاريبي -->
+            <path d="M196,272 C216,276 236,288 256,298 L248,312 C228,302 208,292 188,282 Z" />
+
             <!-- أمريكا الجنوبية -->
-            <path d="M258,292 L332,302 L392,348 L368,425 L312,482 L282,458 L274,378 Z" />
+            <path d="M258,304 C292,300 332,308 364,328 C392,346 408,372 394,398 C378,426 352,456 322,484 C304,492 294,484 290,464 C284,432 276,396 264,364 C252,340 246,320 258,304 Z" />
+
+            <!-- أيسلندا وبريطانيا -->
+            <path d="M424,104 C438,98 452,102 454,112 C442,118 428,116 424,104 Z" />
+            <path d="M458,136 C468,128 478,138 476,154 C484,160 482,172 468,172 C456,166 454,150 458,136 Z" />
+
             <!-- أوروبا -->
-            <path d="M452,115 L548,95 L615,112 L608,168 L565,204 L488,208 L448,178 Z" />
+            <path d="M482,148 C508,124 548,96 592,90 C624,94 636,118 622,144 C638,162 642,184 624,204 C598,214 568,216 538,212 C510,214 486,204 476,188 C472,172 474,158 482,148 Z" />
+
             <!-- أفريقيا والشرق الأوسط -->
-            <path d="M458,225 L568,218 L665,244 L658,298 L612,332 L602,418 L545,456 L502,395 L465,322 L442,272 Z" />
+            <path d="M466,232 C498,220 542,218 584,228 C614,234 644,238 674,246 C694,258 704,282 692,306 C672,324 646,334 626,348 C618,378 612,412 592,438 C572,458 552,464 536,446 C518,418 504,386 488,354 C468,324 452,294 452,264 C452,248 456,238 466,232 Z" />
+
+            <!-- مدغشقر -->
+            <path d="M636,396 C648,392 656,408 650,428 C642,442 632,440 628,424 C628,410 632,400 636,396 Z" />
+
             <!-- آسيا -->
-            <path d="M615,96 L785,84 L922,126 L938,218 L882,278 L818,318 L742,315 L678,275 L635,212 Z" />
-            <!-- أوقيانوسيا -->
-            <path d="M808,358 L912,356 L944,405 L905,452 L826,444 L798,402 Z" />
+            <path d="M622,118 C668,94 736,80 812,86 C878,92 928,118 948,154 C956,192 936,232 904,264 C874,292 844,316 816,334 C794,344 776,332 764,310 C744,296 724,292 702,286 C684,266 666,246 644,232 C626,214 618,188 620,160 Z" />
+
+            <!-- أرخبيل الملايو وإندونيسيا -->
+            <path d="M778,346 C806,344 838,352 868,366 C882,374 878,386 858,388 C832,386 804,378 778,366 Z" />
+
+            <!-- أستراليا ونيوزيلندا -->
+            <path d="M812,378 C848,366 896,368 928,392 C946,412 942,442 914,456 C880,466 840,458 814,438 C798,418 798,392 812,378 Z" />
+            <path d="M956,452 C968,450 976,464 968,478 C958,484 948,474 956,452 Z" />
           </g>
 
           ${nodesSvg}
@@ -150,7 +188,7 @@ export function renderWorldMapSection({
         <span><strong style="color:#fde68a">●</strong> ${isAr ? "الدولة المختارة" : "Selected"}</span>
         <span><strong style="color:#d4af37">●</strong> ${isAr ? "مقر الإمبراطورية" : "Home"}</span>
         <span><strong style="color:#10b981">●</strong> ${isAr ? "حليف" : "Allied"}</span>
-        <span><strong style="color:#dc2626">●</strong> ${isAr ? "حالة حرب" : "At War"}</span>
+        <span><strong style="color:#ef4444">●</strong> ${isAr ? "حالة حرب" : "At War"}</span>
       </div>
     </div>
 
