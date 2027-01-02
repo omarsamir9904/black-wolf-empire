@@ -364,6 +364,8 @@ export function renderPlotPanel({ lang, t, countryId, worldState, selectedPlotIn
        <button type="button" class="emerald" data-action="annex-plot" ${plot.ownerId ? "disabled" : ""}>${isAr ? "ضم للدولة" : "Annex to state"}</button>
        <button type="button" class="alt" data-tab="buildEstate">${esc(t.buildEstate)}</button>`;
 
+  const open = mine ? `<button type="button" class="emerald" data-city="${countryId}#${plot.index}">🏗️ ${isAr ? "ابنِ في القطعة دي" : "Build on this plot"}</button>` : "";
+
   return `
     <div class="box">
       <div class="bar">
@@ -375,6 +377,6 @@ export function renderPlotPanel({ lang, t, countryId, worldState, selectedPlotIn
         <div class="stat"><div>${isAr ? "المرحلة" : "Stage"}</div><strong>${stage.label} (Lv.${plot.level || 0})</strong></div>
         <div class="stat"><div>${isAr ? "الدخل الحالي" : "Income"}</div><strong class="green">${money(getPlotIncome(plot))}</strong></div>
       </div>
-      <div class="row">${buttons}</div>
+      <div class="row">${open}${buttons}</div>
     </div>`;
 }
