@@ -91,6 +91,18 @@ export default {
         });
       }
 
+      // Load the target's save before writing anything
+      const admin = { Authorization: `Bearer ${secretKey}`, apikey: secretKey, "Content-Type": "application/json" };
+      const saveUrl = `${supabaseUrl}/rest/v1/game_saves?user_id=eq.${target.id}&slot_name=eq.autosave`;
+      const saveRes = await fetch(`${saveUrl}&select=state_json`, { headers: admin });
+      const save = saveRes.ok ? (await saveRes.json())?.[0] : null;
+      if (!save?.state_json) {
+        return new Response(JSON.stringify({ ok: false, error: "Target has no saved game yet" }), {
+          status: 404,
+          headers: { ...corsHeaders, "Content-Type": "application/json" }
+        });
+      }
+
       // Write audit log to ledger_logs
       const logRes = await fetch(`${supabaseUrl}/rest/v1/ledger_logs`, {
         method: "POST",
@@ -111,6 +123,20 @@ export default {
       if (!logRes.ok) {
         const errText = await logRes.text();
         return new Response(JSON.stringify({ ok: false, error: errText }), {
+          status: 500,
+          headers: { ...corsHeaders, "Content-Type": "application/json" }
+        });
+      }
+
+      // Add the funds to the save
+      const nextState = { ...save.state_json, cash: Number(save.state_json.cash || 0) + numericAmount };
+      const patchRes = await fetch(saveUrl, {
+        method: "PATCH",
+        headers: admin,
+        body: JSON.stringify({ state_json: nextState, updated_at: new Date().toISOString() })
+      });
+      if (!patchRes.ok) {
+        return new Response(JSON.stringify({ ok: false, error: "Logged, but balance update failed" }), {
           status: 500,
           headers: { ...corsHeaders, "Content-Type": "application/json" }
         });
