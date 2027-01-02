@@ -21,6 +21,7 @@ import {
   esc, flag, renderWorldMap, renderSearchResults, attachMap, zoomMap, resetMap, focusCountry,
   renderCountryCard, renderInternalMap, renderPlotPanel, buildingStage, plotStatus
 } from "./mapView.js";
+import { renderCity, attachCity } from "./city.js";
 
 const GRANT_WORKER_URL = "PUT_YOUR_WORKER_URL_HERE";
 const OWNER_UID = "a4325e0b-7e3a-4bf3-8630-07450a69e4be";
@@ -44,6 +45,7 @@ let selectedCountryId = "EG";
 let selectedPlotIndex = 0;
 let searchQuery = "";
 let cardOpen = false;
+let cityMessage = "";
 let selectedWarMode = "partial";
 
 let chatInput = "";
@@ -301,6 +303,7 @@ function screen(title, body) {
 
 function screenTitle(id) {
   const L = t();
+  if (id === "city") return lang === "ar" ? "مدينتي" : "My City";
   return esc(id === "events" ? L.globalEvents : id === "account" ? (lang === "ar" ? "الحساب" : "Account") : L[id]);
 }
 
@@ -328,6 +331,10 @@ function renderScreen() {
   }
   const title = screenTitle(activeTab);
   const here = `${flag(country.id)} ${countryName(country)}`;
+
+  if (activeTab === "city") {
+    return screen(`${title} — ${flag(homeCountryId)} ${countryName(getCountryById(homeCountryId))}`, renderCity({ lang, state, message: cityMessage }));
+  }
 
   if (activeTab === "countryCard") {
     return screen(title, `<div class="box">${countrySelect()}</div>${renderCountryCard(mapOpts)}`);
@@ -545,7 +552,7 @@ function renderApp() {
   const num = (v) => (owner ? "∞" : Number(v || 0).toLocaleString("en-US"));
 
   const dock = [
-    ["worldMap", "🌍"], ["countryCard", "🏳️"], ["parcelMap", "🗺️"], ["buyLand", "🏜️"], ["buildEstate", "🏗️"],
+    ["worldMap", "🌍"], ["city", "🏙️"], ["countryCard", "🏳️"], ["parcelMap", "🗺️"], ["buyLand", "🏜️"], ["buildEstate", "🏗️"],
     ["economy", "💰"], ["politics", "🏛️"], ["defense", "🎖️"], ["wars", "⚔️"], ["alliances", "🤝"],
     ["leaderboard", "🏆"], ["missions", "📜"], ["rewards", "🎁"], ["store", "🛒"], ["events", "📰"],
     ...(owner ? [["ownerConsole", "👑"]] : []),
@@ -593,6 +600,7 @@ function render() {
   document.documentElement.lang = lang;
   document.documentElement.dir = lang === "ar" ? "rtl" : "ltr";
   const dockScroll = root.querySelector(".dock")?.scrollLeft || 0;
+  const cityScroll = root.querySelector(".city-scroll")?.scrollLeft;
   root.innerHTML = booting
     ? `<div class="box auth"><h3>${lang === "ar" ? "جاري تحميل الإمبراطورية..." : "Loading Empire..."}</h3></div>`
     : recovery || (!session && !guest)
@@ -600,7 +608,17 @@ function render() {
       : renderApp();
   const dock = root.querySelector(".dock");
   if (dock) dock.scrollLeft = dockScroll;
+  const cityBox = root.querySelector(".city-scroll");
+  if (cityBox) cityBox.scrollLeft = cityScroll ?? (cityBox.scrollWidth - cityBox.clientWidth) / 2;
   attachMap(selectCountry);
+  attachCity({
+    lang, state, owner: isOwnerUser(),
+    onChange: (message, changed) => {
+      cityMessage = message;
+      render();
+      if (changed) saveCloud(true);
+    }
+  });
 }
 
 document.addEventListener("click", async (e) => {
@@ -627,6 +645,7 @@ document.addEventListener("click", async (e) => {
   if (tab) {
     activeTab = tab;
     notice = "";
+    cityMessage = "";
     render();
     window.scrollTo(0, 0);
     return;
