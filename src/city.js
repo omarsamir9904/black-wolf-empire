@@ -1,5 +1,5 @@
 // مدينتك: بناء مبانٍ وطرق، وظائف وبطالة ورضا الشعب
-const N = 10, TW = 96, TH = 48, W = N * TW + 40, H = N * TH + 150;
+const N = 18, TW = 96, TH = 48, W = N * TW + 40, H = N * TH + 150;
 const OX = W / 2, OY = 120;
 
 const TYPES = {
@@ -19,9 +19,22 @@ const TYPES = {
 let tool = "road";
 let frame = 0;
 
+let cityId = "EG"; // الدولة التي نعرض مدينتها
+export function setCity(id) {
+  cityId = id;
+}
+
+// مدينة مستقلة لكل دولة، مع نقل المدينة القديمة (10×10) إلى المساحة الأكبر
 function cityOf(state) {
-  if (!state.city || !Array.isArray(state.city.grid)) state.city = { grid: Array(N * N).fill(null), lastTax: 0 };
-  return state.city;
+  state.cities = state.cities || {};
+  if (state.city?.grid) {
+    const grid = Array(N * N).fill(null);
+    state.city.grid.forEach((type, i) => (grid[Math.floor(i / 10) * N + (i % 10)] = type));
+    state.cities[state.homeCountryId || cityId] = { grid, lastTax: state.city.lastTax || 0 };
+    delete state.city;
+  }
+  state.cities[cityId] = state.cities[cityId] || { grid: Array(N * N).fill(null), lastTax: 0 };
+  return state.cities[cityId];
 }
 
 const neighbours = (i) => [
@@ -91,12 +104,12 @@ export function renderCity({ lang, state, message }) {
       ${stat(isAr ? "📉 البطالة" : "📉 Unemployment", `${s.unemployment}%`)}
       ${stat(isAr ? "😊 رضا الشعب" : "😊 Happiness", `${s.happiness}%`)}
     </div>
-    ${warn || message ? `<div class="box msg">${warn} ${message || ""}</div>` : ""}
     <div class="box row">
       ${Object.entries(TYPES).map(([id, t]) => `<button type="button" class="alt ${tool === id ? "active" : ""}" data-tool="${id}">${t.icon} ${isAr ? t.ar : t.en}<br><small>${t.cost ? `$${t.cost / 1000}K` : ""}</small></button>`).join("")}
     </div>
+    <div class="box bar"><strong>💵 ${isAr ? "رصيدك" : "Cash"}: $${Number(state.cash || 0).toLocaleString("en-US")}</strong><span class="msg">${message || ""} ${warn}</span></div>
     <div class="box city-scroll" style="padding:0;overflow:auto;direction:ltr">
-      <canvas id="cityCanvas" width="${W}" height="${H}" style="display:block;width:100%;max-width:1000px;min-width:640px;margin:auto;touch-action:manipulation"></canvas>
+      <canvas id="cityCanvas" width="${W}" height="${H}" style="display:block;width:100%;min-width:1200px;touch-action:manipulation"></canvas>
     </div>
     <div class="box row"><button type="button" class="emerald" data-tax ${wait > 0 || !s.tax ? "disabled" : ""}>${isAr ? "تحصيل الضرايب" : "Collect taxes"} $${s.tax.toLocaleString("en-US")}</button>
     <span class="muted">${isAr ? "مرة كل دقيقة" : "Once a minute"}</span></div>`;
