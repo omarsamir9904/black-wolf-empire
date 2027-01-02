@@ -1,26 +1,7 @@
 import { BUILDING_TYPES, getCountryById, getPlotIncome } from "./worldData.js";
+import { SHAPES, MAP_W, MAP_H } from "./worldGeo.js";
 
-const WORLD_TOPO_URLS = [
-  "https://cdn.jsdelivr.net/npm/world-atlas@2/countries-110m.json",
-  "https://unpkg.com/world-atlas@2/countries-110m.json",
-  "https://fastly.jsdelivr.net/npm/world-atlas@2/countries-110m.json"
-];
-
-// مسارات احتياطية فورية حتى لا تبقى الخريطة فارغة إذا تعذر التحميل الخارجي
-const FALLBACK_CONTINENTS = [
-  "M95,112 L255,86 L342,126 L285,186 L232,248 L184,268 L135,204 Z", // أمريكا الشمالية
-  "M258,292 L352,306 L396,374 L334,478 L288,438 L266,348 Z", // أمريكا الجنوبية
-  "M468,112 L596,94 L624,158 L566,206 L474,196 Z", // أوروبا
-  "M464,226 L618,226 L682,276 L624,352 L596,452 L534,452 L472,326 Z", // أفريقيا
-  "M616,104 L894,92 L944,184 L892,296 L776,328 L674,264 L624,194 Z", // آسيا
-  "M802,374 L928,374 L948,448 L820,458 Z" // أستراليا
-];
-
-let cachedGeoPaths = null;
-let geoLoadPromise = null;
-let mapSourceMode = "fallback"; // "fallback" | "loading" | "world-atlas"
-
-function esc(v) {
+export function esc(v) {
   return String(v ?? "")
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
@@ -28,393 +9,372 @@ function esc(v) {
     .replace(/"/g, "&quot;");
 }
 
-function projectLonLat(lon, lat) {
-  const clampedLat = Math.max(-72, Math.min(84, lat));
-  const x = ((lon + 180) / 360) * 1000;
-  const latRad = (clampedLat * Math.PI) / 180;
-  const merc = Math.log(Math.tan(Math.PI / 4 + latRad / 2));
-  const maxMerc = Math.log(Math.tan(Math.PI / 4 + (84 * Math.PI) / 360));
-  const minMerc = Math.log(Math.tan(Math.PI / 4 + (-72 * Math.PI) / 360));
-  const y = 475 - ((merc - minMerc) / (maxMerc - minMerc)) * 450;
-  return [x, y];
+// صورة العلم (ويندوز لا يعرض إيموجي الأعلام)
+export function flag(id) {
+  return `<img class="flag" src="https://flagcdn.com/${id.toLowerCase()}.svg" alt="${id}" onerror="this.replaceWith(this.alt)">`;
 }
 
-function decodeArcs(topology) {
-  const { scale = [1, 1], translate = [0, 0], arcs = [] } = topology.transform || {};
-  return arcs.map((arc) => {
-    let x = 0;
-    let y = 0;
-    return arc.map(([dx, dy]) => {
-      x += dx;
-      y += dy;
-      const lon = x * scale[0] + translate[0];
-      const lat = y * scale[1] + translate[1];
-      return projectLonLat(lon, lat);
-    });
+const view = { x: 0, y: 0, w: MAP_W, h: MAP_H };
+let aspect = MAP_H / MAP_W; // نسبة ارتفاع العنصر لعرضه على الشاشة
+let fitted = false;
+
+// أبعد تكبير: العالم كله ظاهر في العنصر
+const maxWidth = () => Math.max(MAP_W, MAP_H / aspect);
+// لو الخريطة أصغر من الإطار نوسّطها، غير ذلك نمنع الخروج منها
+const clampAxis = (pos, size, total) => (size >= total ? (total - size) / 2 : Math.max(0, Math.min(total - size, pos)));
+
+function clampView() {
+  view.w = Math.max(40, Math.min(maxWidth(), view.w));
+  view.h = view.w * aspect;
+  view.x = clampAxis(view.x, view.w, MAP_W);
+  view.y = clampAxis(view.y, view.h, MAP_H);
+}
+
+function applyView() {
+  clampView();
+  const svg = document.getElementById("worldSvg");
+  if (!svg) return;
+  svg.setAttribute("viewBox", `${view.x} ${view.y} ${view.w} ${view.h}`);
+  // --k = وحدات الخريطة لكل بكسل، لتثبيت حجم الخطوط
+  const k = view.w / (svg.clientWidth || MAP_W);
+  svg.style.setProperty("--k", k);
+  // اسم الدولة يظهر فقط عندما تتسع له مساحتها على الشاشة
+  svg.querySelectorAll(".labels text").forEach((el) => {
+    el.style.display = el.dataset.keep || Number(el.dataset.a) / (k * k) > 1600 ? "" : "none";
   });
 }
 
-function ringToPath(ring, decodedArcs) {
-  const pts = [];
-  for (const arcIdx of ring) {
-    const reverse = arcIdx < 0;
-    const idx = reverse ? ~arcIdx : arcIdx;
-    const coords = decodedArcs[idx] || [];
-    const ordered = reverse ? [...coords].reverse() : coords;
-    for (let i = 0; i < ordered.length; i += 1) {
-      const pt = ordered[i];
-      if (pts.length && pts[pts.length - 1][0] === pt[0] && pts[pts.length - 1][1] === pt[1]) continue;
-      pts.push(pt);
-    }
+export function zoomMap(factor, cx = view.x + view.w / 2, cy = view.y + view.h / 2) {
+  const w = Math.max(40, Math.min(maxWidth(), view.w / factor));
+  const ratio = w / view.w;
+  view.x = cx - (cx - view.x) * ratio;
+  view.y = cy - (cy - view.y) * ratio;
+  view.w = w;
+  applyView();
+}
+
+export function resetMap() {
+  fitted = false;
+  fit();
+  applyView();
+}
+
+// العرض الأول: على الشاشات الطولية نملأ الارتفاع ونبدأ من منطقة الشرق الأوسط
+function fit() {
+  const svg = document.getElementById("worldSvg");
+  if (!svg || !svg.clientWidth) return;
+  aspect = svg.clientHeight / svg.clientWidth;
+  if (!fitted) {
+    view.w = Math.min(MAP_W, MAP_H / aspect);
+    view.x = (view.w < MAP_W ? SHAPES.EG.x : MAP_W / 2) - view.w / 2;
+    view.y = 0;
+    fitted = true;
   }
-  if (!pts.length) return "";
-  return (
-    pts.map(([x, y], i) => `${i === 0 ? "M" : "L"}${x.toFixed(1)},${y.toFixed(1)}`).join(" ") + " Z"
-  );
+  applyView();
 }
 
-function geometryToPaths(geom, decodedArcs) {
-  if (!geom) return [];
-  if (geom.type === "Polygon") {
-    return (geom.arcs || []).map((ring) => ringToPath(ring, decodedArcs)).filter(Boolean);
-  }
-  if (geom.type === "MultiPolygon") {
-    const out = [];
-    for (const poly of geom.arcs || []) {
-      for (const ring of poly || []) {
-        const d = ringToPath(ring, decodedArcs);
-        if (d) out.push(d);
-      }
-    }
-    return out;
-  }
-  return [];
+export function focusCountry(id) {
+  const s = SHAPES[id];
+  if (!s) return;
+  view.w = Math.max(110, Math.min(MAP_W, Math.max(s.box[2], s.box[3] / aspect) * 2.5));
+  view.x = s.x - view.w / 2;
+  view.y = s.y - (view.w * aspect) / 2;
+  applyView();
 }
 
-function updateMapBadgeDom() {
-  const badge = document.getElementById("mapAtlasStatusBadge");
-  if (!badge) return;
-  if (mapSourceMode === "world-atlas") {
-    badge.textContent = "Atlas HD";
-  } else if (mapSourceMode === "loading") {
-    badge.textContent = "Loading Atlas...";
-  } else {
-    badge.textContent = "Fallback Map";
-  }
+function countryClass(id, cs, opts) {
+  const cls = ["country"];
+  const mine = (cs.plots || []).some((p) => p.ownerId === opts.userId || p.ownerId === "player");
+  if (cs.war) cls.push("war");
+  else if (cs.allied) cls.push("allied");
+  else if (cs.sanctioned) cls.push("sanctioned");
+  else if (mine) cls.push("mine");
+  if (id === opts.homeCountryId) cls.push("home");
+  if (id === opts.selectedCountryId) cls.push("selected");
+  return cls.join(" ");
 }
 
-async function ensureWorldGeoLoaded(forceRetry = false) {
-  if (cachedGeoPaths && !forceRetry) return cachedGeoPaths;
-  if (geoLoadPromise && !forceRetry) return geoLoadPromise;
-
-  mapSourceMode = "loading";
-  updateMapBadgeDom();
-
-  geoLoadPromise = (async () => {
-    for (const url of WORLD_TOPO_URLS) {
-      try {
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 6000);
-        const res = await fetch(url, { mode: "cors", signal: controller.signal });
-        clearTimeout(timer);
-        if (!res.ok) continue;
-
-        const topo = await res.json();
-        const countriesObj = topo?.objects?.countries;
-        if (!countriesObj?.geometries) continue;
-
-        const decodedArcs = decodeArcs(topo);
-        const paths = [];
-        for (const geom of countriesObj.geometries) {
-          if (String(geom.id) === "010") continue;
-          const ds = geometryToPaths(geom, decodedArcs);
-          for (const d of ds) paths.push(d);
-        }
-
-        if (paths.length > 20) {
-          cachedGeoPaths = paths;
-          mapSourceMode = "world-atlas";
-          updateMapBadgeDom();
-          return paths;
-        }
-      } catch {
-        // جرّب المصدر التالي
-      }
-    }
-
-    mapSourceMode = "fallback";
-    updateMapBadgeDom();
-    return null;
-  })();
-
-  return geoLoadPromise;
-}
-
-function scheduleMapHydration() {
-  if (cachedGeoPaths) {
-    mapSourceMode = "world-atlas";
-    return;
-  }
-  ensureWorldGeoLoaded().then((paths) => {
-    if (!paths) return;
-    const layer = document.getElementById("realWorldCountriesLayer");
-    if (!layer) return;
-    layer.innerHTML = paths.map((d) => `<path d="${d}" />`).join("");
-  });
-}
-
-function getCountryTint(cs = {}, isSelected = false, isHome = false, userId = "player") {
-  if (cs.war) return "#ef4444";
-  if (cs.allied) return "#10b981";
-  if (isSelected) return "#fde68a";
-  if (isHome) return "#d4af37";
-  const ownedCount = (cs.plots || []).filter(
-    (p) => p.ownerId === userId || p.ownerId === "player" || p.annexedByCountryId
-  ).length;
-  if (ownedCount > 0) return "#c9a227";
-  return "#cbd5e1";
-}
-
-export function renderWorldMapSection({
-  lang,
-  t,
-  countries,
-  worldState,
-  selectedCountryId,
-  homeCountryId = "EG",
-  searchQuery = "",
-  continentFilter = "all",
-  zoom = 1,
-  userId = "player",
-  isOwner = false
-}) {
+export function renderWorldMap(opts) {
+  const { lang, t, countries, worldState, selectedCountryId, searchQuery } = opts;
   const isAr = lang === "ar";
-  const q = String(searchQuery || "").trim().toLowerCase();
+  const names = (c) => (isAr ? c.nameAr : c.nameEn);
 
-  const filtered = countries.filter((c) => {
-    const matchCont = continentFilter === "all" || c.continent === continentFilter;
-    if (!matchCont) return false;
-    if (!q) return true;
-    const name = (isAr ? c.nameAr : c.nameEn).toLowerCase();
-    return name.includes(q) || c.id.toLowerCase().includes(q);
-  });
-
-  const selected = getCountryById(selectedCountryId);
-  const selectedState = worldState?.[selected.id] || { plots: [], tension: selected.tension };
-
-  const nodesSvg = filtered
+  const paths = countries
     .map((c) => {
-      const cs = worldState?.[c.id] || {};
-      const isSelected = c.id === selected.id;
-      const isHome = c.id === homeCountryId;
-      const fill = getCountryTint(cs, isSelected, isHome, userId);
-      const r = isSelected ? 7.8 : isHome ? 6.6 : 3.9;
-      const label = esc(isAr ? c.nameAr : c.nameEn);
-      const showLabel = isSelected || isHome || filtered.length <= 28 || c.gdp.endsWith("T");
-
-      return `
-        <g class="map-node" data-country-id="${esc(c.id)}" style="cursor:pointer">
-          ${isSelected ? `<circle cx="${c.x}" cy="${c.y}" r="14" fill="none" stroke="#fde68a" stroke-width="1.8" opacity="0.95" />` : ""}
-          ${cs.war ? `<circle cx="${c.x}" cy="${c.y}" r="11.5" fill="none" stroke="#ef4444" stroke-width="1.6" opacity="0.9" />` : ""}
-          <circle cx="${c.x}" cy="${c.y}" r="${r}" fill="${fill}" stroke="#05070b" stroke-width="1.2" />
-          ${
-            showLabel
-              ? `<text x="${c.x}" y="${c.y - 9.5}" text-anchor="middle" fill="#f8fafc" font-size="9" font-weight="${isSelected || isHome ? "700" : "600"}" paint-order="stroke" stroke="#05070b" stroke-width="3.2">${label}</text>`
-              : ""
-          }
-        </g>
-      `;
+      const s = SHAPES[c.id];
+      if (!s) return "";
+      const title = `<title>${esc(names(c))}</title>`;
+      const cls = countryClass(c.id, worldState[c.id] || {}, opts);
+      // الدول الصغيرة جدًا لها نقطة حتى يمكن الضغط عليها
+      const dot = s.a < 4 ? `<circle cx="${s.x}" cy="${s.y}" />` : "";
+      return `<g class="${cls}" data-country-id="${c.id}"><path d="${s.d}" />${dot}${title}</g>`;
     })
     .join("");
 
-  const continents = [
-    ["all", isAr ? "كل العالم" : "World"],
-    ["mena", isAr ? "الشرق الأوسط وشمال أفريقيا" : "MENA"],
-    ["eu", isAr ? "أوروبا" : "Europe"],
-    ["asia", isAr ? "آسيا" : "Asia"],
-    ["na", isAr ? "أمريكا الشمالية" : "N. America"],
-    ["sa", isAr ? "أمريكا الجنوبية" : "S. America"],
-    ["af", isAr ? "أفريقيا" : "Africa"],
-    ["oc", isAr ? "أوقيانوسيا" : "Oceania"]
-  ];
-
-  const continentButtons = continents
-    .map(
-      ([id, label]) =>
-        `<button type="button" class="alt ${continentFilter === id ? "active" : ""}" data-continent="${id}">${label}</button>`
-    )
+  const labels = countries
+    .filter((c) => SHAPES[c.id])
+    .map((c) => {
+      const s = SHAPES[c.id];
+      const keep = c.id === selectedCountryId || c.id === opts.homeCountryId ? 'data-keep="1"' : "";
+      return `<text x="${s.x}" y="${s.y}" data-a="${s.a}" ${keep}>${esc(names(c))}</text>`;
+    })
     .join("");
 
-  const selectedPlots = selectedState.plots || [];
-  const ownedPlotsCount = selectedPlots.filter(
-    (p) => p.ownerId === userId || p.ownerId === "player" || isOwner
-  ).length;
-  const annexedCount = Number(selectedState.annexedPlotsCount || 0);
-
-  scheduleMapHydration();
-
-  const pathsToRender = cachedGeoPaths || FALLBACK_CONTINENTS;
-  const initialPathsMarkup = pathsToRender.map((d) => `<path d="${d}" />`).join("");
-  const badgeLabel =
-    mapSourceMode === "world-atlas"
-      ? "Atlas HD"
-      : mapSourceMode === "loading"
-        ? "Loading Atlas..."
-        : "Fallback Map";
-
   return `
-    <div class="box">
-      <div class="bar">
-        <div>
-          <h2>${esc(t.worldMap)} <span id="mapAtlasStatusBadge" class="badge-owner">${badgeLabel}</span></h2>
-          <div style="font-size:12px;color:var(--text-muted)">${esc(t.crossBorderNote)} (${countries.length} ${isAr ? "دولة/إقليم" : "territories"})</div>
-        </div>
-        <div class="row">
-          <input id="mapSearchInput" type="search" value="${esc(searchQuery)}" placeholder="${esc(t.searchCountry)}" style="min-width:190px;margin:0" />
-          <button type="button" class="alt" data-zoom="out">-</button>
-          <span class="badge-owner">${Math.round(zoom * 100)}%</span>
-          <button type="button" class="alt" data-zoom="in">+</button>
-          <button type="button" class="alt" data-zoom="reset">100%</button>
-        </div>
+    <div class="map-box">
+      <div class="map-tools">
+        <input id="mapSearchInput" type="search" autocomplete="off" value="${esc(searchQuery)}" placeholder="${esc(t.searchCountry)}" />
+        <button type="button" data-zoom="in" aria-label="+">+</button>
+        <button type="button" data-zoom="out" aria-label="-">−</button>
+        <button type="button" data-zoom="reset" aria-label="reset">⟲</button>
       </div>
-
-      <div class="row" style="margin:10px 0">
-        ${continentButtons}
+      <div id="searchResults">${renderSearchResults(opts)}</div>
+      <svg id="worldSvg" viewBox="${view.x} ${view.y} ${view.w} ${view.h}">
+        <rect x="-${MAP_W}" y="-${MAP_H}" width="${MAP_W * 3}" height="${MAP_H * 3}" class="ocean" />
+        ${paths}
+        <g class="labels">${labels}</g>
+      </svg>
+      <div class="legend">
+        <span class="l-home">${isAr ? "مقرك" : "Home"}</span>
+        <span class="l-mine">${isAr ? "أراضيك" : "Your land"}</span>
+        <span class="l-allied">${isAr ? "حليف" : "Allied"}</span>
+        <span class="l-war">${isAr ? "حرب" : "War"}</span>
+        <span class="l-sanctioned">${isAr ? "عقوبات" : "Sanctioned"}</span>
       </div>
-
-      <div class="map-frame">
-        <svg viewBox="0 0 1000 500" style="width:${Math.round(zoom * 100)}%;min-width:100%;display:block;height:auto">
-          <defs>
-            <pattern id="gridPattern" width="50" height="50" patternUnits="userSpaceOnUse">
-              <path d="M 50 0 L 0 0 0 50" fill="none" stroke="rgba(212,175,55,0.06)" stroke-width="1" />
-            </pattern>
-            <linearGradient id="oceanGrad" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stop-color="#04060a" />
-              <stop offset="55%" stop-color="#070c14" />
-              <stop offset="100%" stop-color="#04060a" />
-            </linearGradient>
-          </defs>
-
-          <rect width="1000" height="500" fill="url(#oceanGrad)" />
-          <rect width="1000" height="500" fill="url(#gridPattern)" />
-
-          <g id="realWorldCountriesLayer" fill="#131b28" stroke="rgba(212,175,55,0.45)" stroke-width="0.9" stroke-linejoin="round">
-            ${initialPathsMarkup}
-          </g>
-
-          ${nodesSvg}
-        </svg>
-      </div>
-
-      <div class="row" style="margin-top:10px;font-size:12px;color:var(--text-muted)">
-        <span><strong style="color:#fde68a">●</strong> ${isAr ? "الدولة المختارة" : "Selected"}</span>
-        <span><strong style="color:#d4af37">●</strong> ${isAr ? "مقر الإمبراطورية" : "Home"}</span>
-        <span><strong style="color:#10b981">●</strong> ${isAr ? "حليف" : "Allied"}</span>
-        <span><strong style="color:#ef4444">●</strong> ${isAr ? "حالة حرب" : "At War"}</span>
-      </div>
-    </div>
-
-    <div class="box">
-      <div class="bar">
-        <div>
-          <h3>${selected.flag} ${esc(isAr ? selected.nameAr : selected.nameEn)} <span class="badge-owner">${selected.id}</span></h3>
-          <div style="font-size:12px;color:var(--text-muted)">${esc(isAr ? selected.descAr : selected.descEn)}</div>
-        </div>
-        <div class="row">
-          <button type="button" class="emerald" data-action="set-home" data-country="${selected.id}">${isAr ? "تعيين كمقر" : "Set Home"}</button>
-          <button type="button" class="alt" data-action="toggle-alliance" data-country="${selected.id}">${selectedState.allied ? (isAr ? "فسخ التحالف" : "Break Pact") : esc(t.allianceBtn)}</button>
-          <button type="button" class="danger" data-action="open-war" data-country="${selected.id}">${esc(t.declareWar)}</button>
-        </div>
-      </div>
-
-      <div class="grid" style="margin-top:10px">
-        <div class="stat"><div>${isAr ? "العاصمة" : "Capital"}</div><strong>${esc(isAr ? selected.capitalAr : selected.capitalEn)}</strong></div>
-        <div class="stat"><div>GDP</div><strong>${esc(selected.gdp)}</strong></div>
-        <div class="stat"><div>${isAr ? "القوة العسكرية" : "Military"}</div><strong>${Number(selected.military).toLocaleString()}</strong></div>
-        <div class="stat"><div>${isAr ? "التوتر" : "Tension"}</div><strong>${Number(selectedState.tension ?? selected.tension)}%</strong></div>
-        <div class="stat"><div>${isAr ? "أراضيك هنا" : "Your Plots"}</div><strong>${ownedPlotsCount}/${selectedPlots.length}</strong></div>
-        <div class="stat"><div>${isAr ? "ضم سيادي للدولة" : "Annexed"}</div><strong>${annexedCount}</strong></div>
-      </div>
-    </div>
-  `;
+    </div>`;
 }
 
-export function renderCompoundSection({
-  lang,
-  t,
-  countryId,
-  worldState,
-  selectedPlotIndex = 0,
-  userId = "player",
-  isOwner = false
-}) {
+export function renderSearchResults({ lang, countries, searchQuery }) {
+  const q = String(searchQuery || "").trim().toLowerCase();
+  if (!q) return "";
+  return countries
+    .filter((c) => `${c.nameAr} ${c.nameEn}`.toLowerCase().includes(q) || c.id.toLowerCase() === q)
+    .slice(0, 8)
+    .map((c) => `<button type="button" class="alt" data-find="${c.id}">${flag(c.id)} ${esc(lang === "ar" ? c.nameAr : c.nameEn)}</button>`)
+    .join("");
+}
+
+// السحب والتكبير بالماوس واللمس. onSelect يُستدعى عند الضغط على دولة.
+export function attachMap(onSelect) {
+  const svg = document.getElementById("worldSvg");
+  if (!svg) return;
+  fit();
+  window.onresize = fit;
+  const pointers = new Map();
+  let moved = 0;
+  let downTarget = null;
+
+  const toMap = (x, y) => {
+    const p = new DOMPoint(x, y).matrixTransform(svg.getScreenCTM().inverse());
+    return [p.x, p.y];
+  };
+  const spread = () => {
+    const [a, b] = [...pointers.values()];
+    return { d: Math.hypot(a.x - b.x, a.y - b.y), x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+  };
+
+  svg.addEventListener("wheel", (e) => {
+    e.preventDefault();
+    zoomMap(e.deltaY < 0 ? 1.25 : 0.8, ...toMap(e.clientX, e.clientY));
+  }, { passive: false });
+
+  svg.addEventListener("pointerdown", (e) => {
+    if (!pointers.size) {
+      moved = 0;
+      downTarget = e.target.closest("[data-country-id]");
+    }
+    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    svg.setPointerCapture(e.pointerId);
+  });
+
+  svg.addEventListener("pointermove", (e) => {
+    const prev = pointers.get(e.pointerId);
+    if (!prev) return;
+    const before = pointers.size === 2 ? spread() : null;
+    const from = toMap(prev.x, prev.y);
+    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    moved += Math.abs(e.clientX - prev.x) + Math.abs(e.clientY - prev.y);
+    if (before) {
+      const after = spread();
+      moved += 10;
+      zoomMap(after.d / (before.d || after.d), ...toMap(after.x, after.y));
+    } else if (pointers.size === 1) {
+      const to = toMap(e.clientX, e.clientY);
+      view.x -= to[0] - from[0];
+      view.y -= to[1] - from[1];
+      applyView();
+    }
+  });
+
+  const end = (e) => {
+    if (!pointers.delete(e.pointerId)) return;
+    if (e.type === "pointerup" && !pointers.size && moved < 8 && downTarget) {
+      onSelect(downTarget.getAttribute("data-country-id"));
+    }
+  };
+  svg.addEventListener("pointerup", end);
+  svg.addEventListener("pointercancel", end);
+}
+
+export function renderCountryCard({ lang, t, countryId, worldState, userId }) {
   const isAr = lang === "ar";
-  const country = getCountryById(countryId);
-  const cs = worldState?.[country.id] || { plots: [] };
+  const c = getCountryById(countryId);
+  const cs = worldState[c.id] || { plots: [] };
   const plots = cs.plots || [];
-  const activePlot = plots[selectedPlotIndex] || plots[0] || null;
-
-  const cards = plots
-    .map((plot, idx) => {
-      const ownedByPlayer = plot.ownerId === userId || plot.ownerId === "player" || isOwner;
-      const annexed = Boolean(plot.annexedByCountryId);
-      const b = BUILDING_TYPES.find((item) => item.id === (plot.buildingId || plot.suggestedType)) || BUILDING_TYPES[0];
-      const income = getPlotIncome(plot);
-      const statusLabel = annexed
-        ? isAr ? `مضمومة (${plot.annexedByCountryId})` : `Annexed (${plot.annexedByCountryId})`
-        : ownedByPlayer
-          ? isAr ? "ملكك" : "Owned"
-          : plot.ownerId
-            ? isAr ? "مملوكة لكتلة" : "Bloc Owned"
-            : isAr ? "متاحة للشراء" : "Available";
-
-      return `
-        <div class="stat plot-card ${idx === selectedPlotIndex ? "selected" : ""}" data-plot-index="${idx}" style="cursor:pointer">
-          <div class="bar">
-            <strong>#${idx + 1}</strong>
-            <span class="badge-owner">${esc(statusLabel)}</span>
-          </div>
-          <div style="color:var(--text-main);font-weight:600">${esc(isAr ? b.nameAr : b.nameEn)} ${plot.level ? `Lv.${plot.level}` : ""}</div>
-          <div>${isAr ? "السعر" : "Price"}: $${Number(plot.price || 0).toLocaleString()}</div>
-          <div>${isAr ? "الدخل" : "Income"}: $${income.toLocaleString()}/cycle</div>
+  const mine = plots.filter((p) => p.ownerId === userId || p.ownerId === "player").length;
+  const stat = (label, value) => `<div class="stat"><div>${label}</div><strong>${value}</strong></div>`;
+  return `
+    <div class="box country-card">
+      <div class="bar">
+        <div>
+          <h2>${flag(c.id)} ${esc(isAr ? c.nameAr : c.nameEn)}</h2>
+          <div class="muted">${esc(isAr ? c.descAr : c.descEn)}</div>
         </div>
-      `;
+        <div class="row">
+          <button type="button" data-tab="parcelMap">${esc(t.enterCountry)}</button>
+          <button type="button" class="emerald" data-action="set-home">${isAr ? "تعيين كمقر" : "Set Home"}</button>
+          <button type="button" class="alt" data-action="toggle-alliance">${cs.allied ? (isAr ? "فسخ التحالف" : "Break Pact") : esc(t.allianceBtn)}</button>
+          <button type="button" class="danger" data-tab="wars">${esc(t.declareWar)}</button>
+        </div>
+      </div>
+      <div class="grid">
+        ${stat(isAr ? "العاصمة" : "Capital", esc(isAr ? c.capitalAr : c.capitalEn))}
+        ${stat("GDP", esc(c.gdp))}
+        ${stat(isAr ? "القوة العسكرية" : "Military", Number(c.military).toLocaleString("en-US"))}
+        ${stat(isAr ? "التوتر" : "Tension", `${Number(cs.tension ?? c.tension)}%`)}
+        ${stat(isAr ? "أراضيك هنا" : "Your plots", `${mine}/${plots.length}`)}
+        ${stat(isAr ? "التحالف" : "Bloc", esc(isAr ? c.allianceAr : c.allianceEn))}
+      </div>
+    </div>`;
+}
+
+// ---------- الخريطة الداخلية: تقسيم شكل الدولة إلى قطع ----------
+const ZONE_COLORS = ["#2f7d4f", "#2b63a8", "#8a3fa0", "#b5562b", "#1f8a8a", "#a8862b", "#a83a55", "#4d5fb0"];
+
+function seedPoints(shape, count) {
+  const ctx = document.createElement("canvas").getContext("2d");
+  const path = new Path2D(shape.main);
+  const [bx, by, bw, bh] = shape.box;
+  const inside = [];
+  const step = Math.max(bw, bh) / 60;
+  for (let y = by + step / 2; y < by + bh; y += step) {
+    for (let x = bx + step / 2; x < bx + bw; x += step) {
+      if (ctx.isPointInPath(path, x, y)) inside.push([x, y]);
+    }
+  }
+  if (!inside.length) inside.push([shape.x, shape.y]);
+  // اختيار نقاط متباعدة
+  const seeds = [inside[Math.floor(inside.length / 2)]];
+  const dist = inside.map(() => Infinity);
+  while (seeds.length < count) {
+    const last = seeds[seeds.length - 1];
+    let best = 0;
+    inside.forEach((p, i) => {
+      dist[i] = Math.min(dist[i], (p[0] - last[0]) ** 2 + (p[1] - last[1]) ** 2);
+      if (dist[i] > dist[best]) best = i;
+    });
+    seeds.push(inside[best]);
+  }
+  return seeds;
+}
+
+function cell(seeds, i, box) {
+  const [bx, by, bw, bh] = box;
+  let poly = [[bx, by], [bx + bw, by], [bx + bw, by + bh], [bx, by + bh]];
+  const [sx, sy] = seeds[i];
+  seeds.forEach(([ox, oy], j) => {
+    if (j === i || (ox === sx && oy === sy)) return;
+    const side = ([x, y]) => (x - (sx + ox) / 2) * (ox - sx) + (y - (sy + oy) / 2) * (oy - sy);
+    const out = [];
+    poly.forEach((a, k) => {
+      const b = poly[(k + 1) % poly.length];
+      const da = side(a);
+      const db = side(b);
+      if (da <= 0) out.push(a);
+      if (da * db < 0) {
+        const u = da / (da - db);
+        out.push([a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * u]);
+      }
+    });
+    poly = out;
+  });
+  return poly.map((p) => p.join(",")).join(" ");
+}
+
+export function plotStatus(plot, userId, isAr) {
+  if (plot.ownerId === userId || plot.ownerId === "player") {
+    if (plot.annexedByCountryId) return isAr ? `ملكك (مضمومة ${plot.annexedByCountryId})` : `Yours (annexed ${plot.annexedByCountryId})`;
+    return isAr ? "ملكك" : "Owned";
+  }
+  if (plot.ownerId) return isAr ? "مملوكة لكتلة أخرى" : "Bloc owned";
+  return isAr ? "متاحة للشراء" : "Available";
+}
+
+export function buildingStage(plot, isAr) {
+  const level = Number(plot.level || 0);
+  if (!level) return { icon: "🏜️", label: isAr ? "أرض خام" : "Raw land" };
+  if (level === 1) return { icon: "🏢", label: isAr ? "مبنى مكتمل" : "Built" };
+  return { icon: "🏙️", label: isAr ? "مبنى مطور" : "Developed" };
+}
+
+export function renderInternalMap({ lang, countryId, worldState, selectedPlotIndex, userId }) {
+  const isAr = lang === "ar";
+  const c = getCountryById(countryId);
+  const plots = worldState[c.id]?.plots || [];
+  const shape = SHAPES[c.id];
+  if (!shape || !plots.length) return "";
+  const seeds = seedPoints(shape, plots.length);
+  const [bx, by, bw, bh] = shape.box;
+  const pad = Math.max(bw, bh) * 0.05;
+  const unit = Math.max(bw, bh) / 30;
+
+  const zones = plots
+    .map((p, i) => {
+      const mine = p.ownerId === userId || p.ownerId === "player";
+      const cls = [mine ? "mine" : p.ownerId ? "bloc" : "", i === selectedPlotIndex ? "selected" : ""].join(" ");
+      return `<polygon class="zone ${cls}" data-plot-index="${i}" points="${cell(seeds, i, shape.box)}" fill="${ZONE_COLORS[i % ZONE_COLORS.length]}" />`;
     })
     .join("");
+  const marks = seeds
+    .map(([x, y], i) => `<text x="${x}" y="${y}" font-size="${unit}">${plots[i].level ? buildingStage(plots[i], isAr).icon : ""}${i + 1}</text>`)
+    .join("");
+
+  return `
+    <svg class="internal-map" viewBox="${bx - pad} ${by - pad} ${bw + pad * 2} ${bh + pad * 2}">
+      <defs><clipPath id="countryClip"><path d="${shape.main}" /></clipPath></defs>
+      <g clip-path="url(#countryClip)">${zones}</g>
+      <path class="outline" d="${shape.main}" />
+      <g class="marks">${marks}</g>
+    </svg>`;
+}
+
+export function renderPlotPanel({ lang, t, countryId, worldState, selectedPlotIndex, userId, mode }) {
+  const isAr = lang === "ar";
+  const plots = worldState[countryId]?.plots || [];
+  const plot = plots[selectedPlotIndex] || plots[0];
+  if (!plot) return "";
+  const money = (n) => `$${Number(n || 0).toLocaleString("en-US")}`;
+  const b = BUILDING_TYPES.find((x) => x.id === (plot.buildingId || plot.suggestedType)) || BUILDING_TYPES[0];
+  const stage = buildingStage(plot, isAr);
+  const mine = plot.ownerId === userId || plot.ownerId === "player";
+
+  const buttons = mode === "build"
+    ? `<button type="button" data-action="upgrade-plot" ${mine ? "" : "disabled"}>${plot.level ? (isAr ? "ترقية المبنى" : "Upgrade") : (isAr ? "ابنِ" : "Build")}</button>`
+    : `<button type="button" data-action="buy-plot" ${plot.ownerId ? "disabled" : ""}>${esc(t.buyLand)}</button>
+       <button type="button" class="emerald" data-action="annex-plot" ${plot.ownerId ? "disabled" : ""}>${isAr ? "ضم للدولة" : "Annex to state"}</button>
+       <button type="button" class="alt" data-tab="buildEstate">${esc(t.buildEstate)}</button>`;
 
   return `
     <div class="box">
       <div class="bar">
-        <div>
-          <h2>${country.flag} ${esc(isAr ? country.nameAr : country.nameEn)} — ${esc(t.parcelMap)}</h2>
-          <div style="font-size:12px;color:var(--text-muted)">${esc(t.crossBorderNote)}</div>
-        </div>
-        <button type="button" class="alt" data-action="back-to-map">${esc(t.backToWorld)}</button>
+        <h3>${stage.icon} ${isAr ? "القطعة" : "Plot"} #${plot.index + 1} — ${esc(isAr ? b.nameAr : b.nameEn)}</h3>
+        <span class="badge-owner">${esc(plotStatus(plot, userId, isAr))}</span>
       </div>
-
-      <div class="grid" style="margin-top:12px">
-        ${cards}
+      <div class="grid">
+        <div class="stat"><div>${isAr ? "سعر الشراء" : "Price"}</div><strong>${money(plot.price)}</strong></div>
+        <div class="stat"><div>${isAr ? "المرحلة" : "Stage"}</div><strong>${stage.label} (Lv.${plot.level || 0})</strong></div>
+        <div class="stat"><div>${isAr ? "الدخل الحالي" : "Income"}</div><strong class="green">${money(getPlotIncome(plot))}</strong></div>
       </div>
-
-      ${
-        activePlot
-          ? `
-        <div class="box" style="margin-top:12px;background:rgba(9,12,18,0.92)">
-          <div class="bar">
-            <div>
-              <h3>${isAr ? `إدارة القطعة #${activePlot.index + 1}` : `Manage Plot #${activePlot.index + 1}`}</h3>
-              <div style="font-size:12px;color:var(--text-muted)">${isAr ? "يمكنك شراؤها باسمك أو جعل الدولة تشتريها وتضمها لأرضها." : "Buy for yourself or let the state purchase and annex it."}</div>
-            </div>
-            <div class="row">
-              <button type="button" data-action="buy-plot" data-country="${country.id}" data-plot="${activePlot.index}">${esc(t.buyLand)}</button>
-              <button type="button" class="emerald" data-action="annex-plot" data-country="${country.id}" data-plot="${activePlot.index}">${isAr ? "ضم للدولة" : "Annex to State"}</button>
-              <button type="button" class="alt" data-action="upgrade-plot" data-country="${country.id}" data-plot="${activePlot.index}">${isAr ? "بناء / ترقية" : "Build / Upgrade"}</button>
-            </div>
-          </div>
-        </div>
-      `
-          : ""
-      }
-    </div>
-  `;
+      <div class="row">${buttons}</div>
+    </div>`;
 }
