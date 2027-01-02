@@ -21,7 +21,7 @@ import {
   esc, flag, renderWorldMap, renderSearchResults, attachMap, zoomMap, resetMap, focusCountry,
   renderCountryCard, renderInternalMap, renderPlotPanel, buildingStage, plotStatus
 } from "./mapView.js";
-import { renderCity, attachCity } from "./city.js";
+import { renderCity, attachCity, setCity } from "./city.js";
 
 const GRANT_WORKER_URL = "PUT_YOUR_WORKER_URL_HERE";
 const OWNER_UID = "a4325e0b-7e3a-4bf3-8630-07450a69e4be";
@@ -46,6 +46,7 @@ let selectedPlotIndex = 0;
 let searchQuery = "";
 let cardOpen = false;
 let cityMessage = "";
+let cityKey = null;
 let selectedWarMode = "partial";
 
 let chatInput = "";
@@ -333,7 +334,28 @@ function renderScreen() {
   const here = `${flag(country.id)} ${countryName(country)}`;
 
   if (activeTab === "city") {
-    return screen(`${title} — ${flag(homeCountryId)} ${countryName(getCountryById(homeCountryId))}`, renderCity({ lang, state, message: cityMessage }));
+    // مدينة المقر + أرض مستقلة لكل قطعة تملكها (المفتاح: "SA#3")
+    const places = [{ key: homeCountryId, label: isAr ? "مدينة المقر" : "Home city" }];
+    for (const c of COUNTRIES) {
+      state.world[c.id]?.plots?.forEach((p, i) => {
+        if (p.ownerId === uid || p.ownerId === "player") places.push({ key: `${c.id}#${i}`, label: `${isAr ? "القطعة" : "Plot"} #${i + 1}` });
+      });
+    }
+    // مدن بنيتها قبل ذلك في دولة أخرى تبقى ظاهرة
+    for (const [key, city] of Object.entries(state.cities || {})) {
+      if (!key.includes("#") && key !== homeCountryId && city.grid.some(Boolean)) places.push({ key, label: isAr ? "مدينة" : "City" });
+    }
+    if (!places.some((p) => p.key === cityKey)) cityKey = homeCountryId;
+    setCity(cityKey);
+    enforceOwnerInfiniteResources();
+    const where = getCountryById(cityKey.split("#")[0]);
+    const label = places.find((p) => p.key === cityKey).label;
+    const picker = `
+      <div class="box row">
+        <select data-action="select-city">${places.map((p) => `<option value="${p.key}" ${p.key === cityKey ? "selected" : ""}>${countryName(getCountryById(p.key.split("#")[0]))} — ${p.label}</option>`).join("")}</select>
+        <button type="button" class="alt" data-tab="buyLand">${esc(L.buyLand)}</button>
+      </div>`;
+    return screen(`${flag(where.id)} ${countryName(where)} — ${label}`, picker + renderCity({ lang, state, message: cityMessage }));
   }
 
   if (activeTab === "countryCard") {
@@ -615,7 +637,9 @@ function render() {
     lang, state, owner: isOwnerUser(),
     onChange: (message, changed) => {
       cityMessage = message;
+      const y = window.scrollY;
       render();
+      window.scrollTo(0, y);
       if (changed) saveCloud(true);
     }
   });
@@ -624,6 +648,17 @@ function render() {
 document.addEventListener("click", async (e) => {
   const target = e.target.closest("button, [data-plot-index]");
   if (!target || target.disabled) return;
+
+  // زر "ابنِ في هذه القطعة"
+  const cityPlot = target.getAttribute("data-city");
+  if (cityPlot) {
+    cityKey = cityPlot;
+    cityMessage = "";
+    activeTab = "city";
+    render();
+    window.scrollTo(0, 0);
+    return;
+  }
 
   const find = target.getAttribute("data-find");
   if (find) {
@@ -931,6 +966,12 @@ document.addEventListener("input", (e) => {
 });
 
 document.addEventListener("change", (e) => {
+  if (e.target?.getAttribute("data-action") === "select-city") {
+    cityKey = e.target.value;
+    cityMessage = "";
+    render();
+    return;
+  }
   if (e.target?.getAttribute("data-action") === "select-country-dropdown") {
     selectedCountryId = e.target.value;
     selectedPlotIndex = 0;
